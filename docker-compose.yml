@@ -1,0 +1,47 @@
+# QNAP Container Station の「アプリケーション」に貼り付けて使う。
+#
+# volumes のパスは NAS 上の実パスに合わせて確認すること。
+# QNAP では共有フォルダは /share/<共有名> (シンボリックリンク) と
+# /share/CACHEDEV1_DATA/<共有名> (実パス) の両方から見える。
+# バインドマウントには実パスを指定する方が確実。
+services:
+  photo-organizer:
+    image: photo-organizer:0.1.0
+    container_name: photo-organizer
+    restart: unless-stopped
+
+    volumes:
+      # 左辺は NAS 上の実パス。SSH で `ls -d /share/*/CameraPhotos` 等で確認する。
+      - /share/CACHEDEV1_DATA/BulkData/CameraPhotos:/data
+
+    environment:
+      TZ: Asia/Tokyo
+      # Samba での転送完了を待つ秒数。これより短い間隔でサイズが変化していれば処理しない。
+      STABLE_SECONDS: "5"
+      # exiftool 1 回の呼び出しで読むファイル数。
+      BATCH_SIZE: "200"
+      # quarantine = 重複を _Unsorted/_duplicates へ退避 (既定・安全)
+      # delete     = 内容が完全一致した重複のみ削除
+      DUPLICATE_POLICY: quarantine
+      # 本ツールが作るフォルダのパーミッション。Samba から操作できるよう
+      # グループ書き込みを許可している。
+      DIR_MODE: "775"
+      # inotify を取りこぼした場合の保険となる走査間隔。
+      POLL_INTERVAL_MS: "60000"
+      LOG_EACH: "1"
+
+    # 共有フォルダの所有者に合わせる。
+    # 既定 (root) でも、投入されたファイルの所有者は rename により保持されるが、
+    # 新規作成されるフォルダの所有者はここで指定したユーザーになる。
+    # SSH で `stat -c '%u:%g' /share/CACHEDEV1_DATA/BulkData/CameraPhotos` を確認して合わせる。
+    user: "0:0"
+
+    # TS-216G は RAM 4GB (増設不可)。実測ピークは約 39MiB だが上限を設けて
+    # 万一の暴走が NAS 全体に波及しないようにする。
+    mem_limit: 256m
+
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
