@@ -121,7 +121,7 @@ docker run --rm \
   -v /path/to/existing/library:/data/_Inbox:ro \
   -e TZ=Asia/Tokyo \
   -e RUN_ONCE=1 -e DRY_RUN=1 -e STABLE_SECONDS=0 \
-  ghcr.io/haruka-aisaka/photo-organizer:0.1.4
+  ghcr.io/haruka-aisaka/photo-organizer:0.2.0
 ```
 
 > **既存ライブラリは `/data/_Inbox` にマウントすること。**

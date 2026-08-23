@@ -54,21 +54,40 @@ export function stripLeadingStamps(base: string): string {
   return out;
 }
 
+/** 静止画と動画のどちらとして扱うか。 */
+export type MediaKind = "photo" | "movie";
+
+/**
+ * MIME タイプから種別を判定する。
+ * 判定できない場合は静止画として扱う (動画の方が数が少なく、
+ * 誤って写真側に入る方が影響が小さい)。
+ */
+export function mediaKind(mimeType: string | null): MediaKind {
+  return mimeType?.startsWith("video/") ? "movie" : "photo";
+}
+
 /**
  * 整理後の相対パスを組み立てる。
- * `年/年-月/撮影日時_元のファイル名.拡張子`
+ * `種別/年/年-月/撮影日時_元のファイル名.拡張子`
  *
  * 元のファイル名 (カメラの連番) を含めるのは、秒単位まで同一になる連写を
  * 区別するため。自動連番を使わないことで、同じ写真が常に同じパスに決まり
  * 再投入しても重複が増えない (冪等性)。
+ *
+ * `subdir` が空文字なら種別のフォルダを挟まず、年フォルダを直下に置く。
  */
-export function targetRelPath(ts: Timestamp, originalName: string): string {
+export function targetRelPath(
+  ts: Timestamp,
+  originalName: string,
+  subdir = "",
+): string {
   const { base, ext } = splitName(originalName);
   const cleaned = stripLeadingStamps(base);
   const stamp = `${ts.year}${pad(ts.month)}${pad(ts.day)}_` +
     `${pad(ts.hour)}${pad(ts.minute)}${pad(ts.second)}`;
   const name = ext ? `${stamp}_${cleaned}.${ext}` : `${stamp}_${cleaned}`;
-  return join(String(ts.year), `${ts.year}-${pad(ts.month)}`, name);
+  const dated = join(String(ts.year), `${ts.year}-${pad(ts.month)}`, name);
+  return subdir ? join(subdir, dated) : dated;
 }
 
 /**
@@ -205,7 +224,10 @@ export async function organizeOne(
     );
   }
 
-  const dst = join(cfg.archive, targetRelPath(result.timestamp, name));
+  const subdir = mediaKind(result.mimeType) === "movie"
+    ? cfg.movieSubdir
+    : cfg.photoSubdir;
+  const dst = join(cfg.archive, targetRelPath(result.timestamp, name, subdir));
 
   if (!await exists(dst)) {
     if (!cfg.dryRun) await move(src, dst, cfg.dirMode);

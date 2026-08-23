@@ -24,6 +24,13 @@ export interface Config {
   /** 整理できたファイルを 1 件ずつログに出す。大量移行時は false にする。 */
   logEach: boolean;
   /**
+   * 静止画を入れるルート直下のフォルダ名。空文字なら直下に置く。
+   * 動画と分けることで、写真だけを一覧したい場合に扱いやすくなる。
+   */
+  photoSubdir: string;
+  /** 動画を入れるルート直下のフォルダ名。空文字なら直下に置く。 */
+  movieSubdir: string;
+  /**
    * 本ツールが新規作成するフォルダのパーミッション (8 進数)。
    *
    * 既定を 777 にしているのは、コンテナを root で動かしつつ
@@ -72,6 +79,8 @@ export function loadConfig(): Config {
     runOnce: bool("RUN_ONCE", false),
     pollIntervalMs: num("POLL_INTERVAL_MS", 60_000),
     logEach: bool("LOG_EACH", true),
+    photoSubdir: str("PHOTO_SUBDIR", "Photo"),
+    movieSubdir: str("MOVIE_SUBDIR", "Movie"),
     dirMode: parseInt(str("DIR_MODE", "777"), 8),
   };
 }

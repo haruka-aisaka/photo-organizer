@@ -8,15 +8,18 @@ NAS 上の Docker で動かすことを想定しているが、Docker が動く�
 
 ```
 photos/
-  _Inbox/                              ← ここにファイルを投入する
-  2026/
-    2026-08/
-      20260819_065654_DSCF0947.raf     ← 撮影日時 + 元のファイル名
+  _Inbox/                                    ← ここにファイルを投入する
+  Photo/
+    2026/2026-08/
+      20260819_065654_DSCF0947.raf           ← 撮影日時 + 元のファイル名
       20260819_065654_DSCF0947.jpg
+  Movie/
+    2025/2025-12/
+      20251223_120431_DJI_0031_D.mp4
   _Unsorted/
-    _no_date/                          ← 撮影日時が読めなかったもの
-    _duplicates/                       ← 既存と内容が完全一致したもの
-    _conflicts/                        ← 同名だが内容が異なるもの (要確認)
+    _no_date/                                ← 撮影日時が読めなかったもの
+    _duplicates/                             ← 既存と内容が完全一致したもの
+    _conflicts/                              ← 同名だが内容が異なるもの (要確認)
 ```
 
 ## 特徴
@@ -44,7 +47,7 @@ docker run -d \
   --restart unless-stopped \
   -v /path/to/your/photos:/data \
   -e TZ=Asia/Tokyo \
-  ghcr.io/haruka-aisaka/photo-organizer:0.1.4
+  ghcr.io/haruka-aisaka/photo-organizer:0.2.0
 ```
 
 `/path/to/your/photos/_Inbox` にファイルを置くと自動的に整理される。
@@ -57,17 +60,28 @@ compose を使う場合は [`docker-compose.yml`](docker-compose.yml) の `volum
 - [Docker / Docker Compose 全般](docs/setup-docker.md)
 - [QNAP Container Station](docs/setup-qnap.md) — イメージ形式の注意点あり
 
-## 命名規則
+## 配置と命名規則
 
 ```
-年/年-月/撮影日時_元のファイル名.拡張子
+種別/年/年-月/撮影日時_元のファイル名.拡張子
 ```
+
+**静止画と動画はルート直下で分かれる。** 判定は EXIF の MIME タイプが
+`video/` で始まるかどうかで行う。判定できないものは静止画として扱う。
 
 | 投入されたファイル | 整理後 |
 |---|---|
-| `DSCF0947.RAF` | `2026/2026-08/20260819_065654_DSCF0947.raf` |
-| `IMG_1234.JPG` | `2026/2026-08/20260819_065654_IMG_1234.jpg` |
-| `20230613_101924_32028FD5.jpg` | `2023/2023-06/20230613_191924_32028FD5.jpg` |
+| `DSCF0947.RAF` | `Photo/2026/2026-08/20260819_065654_DSCF0947.raf` |
+| `IMG_1234.JPG` | `Photo/2026/2026-08/20260819_065654_IMG_1234.jpg` |
+| `20230613_101924_32028FD5.jpg` | `Photo/2023/2023-06/20230613_191924_32028FD5.jpg` |
+| `DJI_0031_D.MP4` | `Movie/2025/2025-12/20251223_120431_DJI_0031_D.mp4` |
+
+`PHOTO_SUBDIR` / `MOVIE_SUBDIR` で名前を変えられる。
+どちらも空文字にすると種別で分けず、年フォルダを直下に置く。
+
+RAW と JPG はどちらも静止画なので、これまで通り同じフォルダに隣り合う。
+一方、**同時に撮った写真と動画は別フォルダに分かれる**ため、
+日時順にまとめて一覧したい用途には向かない。
 
 - 拡張子は小文字に正規化される
 - 元のファイル名を残すことで、秒単位まで同一になる連写を区別できる
@@ -86,6 +100,8 @@ compose を使う場合は [`docker-compose.yml`](docker-compose.yml) の `volum
 | `ARCHIVE_DIR` | `/data` | 整理先のルート。直下に `年/年-月/` を作る |
 | `INBOX_DIR` | `$ARCHIVE_DIR/_Inbox` | 監視対象 |
 | `UNSORTED_DIR` | `$ARCHIVE_DIR/_Unsorted` | 退避先 |
+| `PHOTO_SUBDIR` | `Photo` | 静止画を入れるルート直下のフォルダ名。空文字なら直下 |
+| `MOVIE_SUBDIR` | `Movie` | 動画を入れるルート直下のフォルダ名。空文字なら直下 |
 | `STABLE_SECONDS` | `5` | 転送完了と判定するまでの無変化時間。一括移行時は `0` |
 | `BATCH_SIZE` | `200` | exiftool 1 回あたりの処理件数 |
 | `DUPLICATE_POLICY` | `quarantine` | `quarantine` = 退避 / `delete` = 削除 |

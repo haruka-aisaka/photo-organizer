@@ -32,7 +32,7 @@ File Station でフォルダのプロパティを開いて実パスを確認す�
 NAS がインターネットに接続できる場合はこちらが簡単。
 
 1. Container Station → **Images** → **Pull**
-2. イメージ名に `ghcr.io/haruka-aisaka/photo-organizer:0.1.4` を指定
+2. イメージ名に `ghcr.io/haruka-aisaka/photo-organizer:0.2.0` を指定
 3. 取得後、下記「アプリケーションとして起動する」へ
 
 ## 方法 B: イメージファイルを取り込む
@@ -79,7 +79,7 @@ CLI で作成したコンテナは Container Station の UI に表示される�
 ```yaml
 services:
   photo-organizer:
-    image: ghcr.io/haruka-aisaka/photo-organizer:0.1.4
+    image: ghcr.io/haruka-aisaka/photo-organizer:0.2.0
     container_name: photo-organizer
     restart: unless-stopped
     volumes:

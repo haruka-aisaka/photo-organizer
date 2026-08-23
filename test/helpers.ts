@@ -33,6 +33,8 @@ export async function makeWorkspace(
     runOnce: true,
     pollIntervalMs: 60_000,
     logEach: true,
+    photoSubdir: "Photo",
+    movieSubdir: "Movie",
     dirMode: 0o775,
     ...overrides,
   };

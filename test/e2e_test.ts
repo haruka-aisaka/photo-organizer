@@ -9,6 +9,7 @@ import { loadConfig } from "../src/config.ts";
 import { ensureDirs, runPass } from "../src/run.ts";
 import { StabilityTracker } from "../src/scan.ts";
 import {
+  mediaKind,
   splitName,
   stripLeadingStamps,
   targetRelPath,
@@ -36,8 +37,9 @@ Deno.test("命名規則: 撮影日時と元ファイル名から相対パスを�
     targetRelPath(
       { year: 2026, month: 8, day: 22, hour: 14, minute: 30, second: 15 },
       "DSC01234.ARW",
+      "Photo",
     ),
-    "2026/2026-08/20260822_143015_DSC01234.arw",
+    "Photo/2026/2026-08/20260822_143015_DSC01234.arw",
   );
 });
 
@@ -74,7 +76,7 @@ Deno.test("正常系: JPG 単体を投入すると 年/年-月 に移動する",
   const { totals } = await pass(ws.cfg);
   assertEquals(totals.archived, 1);
   assertEquals(await listFiles(ws.archive), [
-    "2026/2026-08/20260822_143015_DSC01234.jpg",
+    "Photo/2026/2026-08/20260822_143015_DSC01234.jpg",
   ]);
 });
 
@@ -85,8 +87,8 @@ Deno.test("正常系: RAW+JPG のペアは同一フォルダに同名で並ぶ",
   const { totals } = await pass(ws.cfg);
   assertEquals(totals.archived, 2);
   assertEquals(await listFiles(ws.archive), [
-    "2026/2026-08/20260822_143015_DSC01234.arw",
-    "2026/2026-08/20260822_143015_DSC01234.jpg",
+    "Photo/2026/2026-08/20260822_143015_DSC01234.arw",
+    "Photo/2026/2026-08/20260822_143015_DSC01234.jpg",
   ]);
 });
 
@@ -97,7 +99,7 @@ Deno.test("正常系: 動画は CreateDate を使い、UTC から JST に変換�
   const { totals } = await pass(ws.cfg);
   assertEquals(totals.archived, 1);
   assertEquals(await listFiles(ws.archive), [
-    "2026/2026-08/20260801_010000_MOV_0001.mp4",
+    "Movie/2026/2026-08/20260801_010000_MOV_0001.mp4",
   ]);
 });
 
@@ -109,9 +111,9 @@ Deno.test("正常系: 年と月をまたぐ一括投入が正しく振り分け�
   const { totals } = await pass(ws.cfg);
   assertEquals(totals.archived, 3);
   assertEquals(await listFiles(ws.archive), [
-    "2025/2025-12/20251231_235959_A.jpg",
-    "2026/2026-01/20260101_000000_B.jpg",
-    "2026/2026-08/20260822_120000_C.jpg",
+    "Photo/2025/2025-12/20251231_235959_A.jpg",
+    "Photo/2026/2026-01/20260101_000000_B.jpg",
+    "Photo/2026/2026-08/20260822_120000_C.jpg",
   ]);
 });
 
@@ -127,7 +129,7 @@ Deno.test("正常系: 大文字拡張子は小文字に正規化される", asyn
   await makeJpeg(ws.inbox, "A.JPEG", "2026:08:22 10:00:00");
   await pass(ws.cfg);
   assertEquals(await listFiles(ws.archive), [
-    "2026/2026-08/20260822_100000_A.jpeg",
+    "Photo/2026/2026-08/20260822_100000_A.jpeg",
   ]);
 });
 
@@ -139,7 +141,7 @@ Deno.test("正常系: dryRun では 1 件も移動しない", async () => {
   assertEquals(await listFiles(ws.inbox), ["A.JPG"]);
   assertStringIncludes(
     actions[0].destination!,
-    "2026/2026-08/20260822_100000_A.jpg",
+    "Photo/2026/2026-08/20260822_100000_A.jpg",
   );
 });
 
@@ -165,10 +167,10 @@ Deno.test("異常系: 破損ファイルがあっても処理は止まらず、�
   assertEquals(totals.no_date, 1);
   assertEquals(
     await listFiles(ws.archive).then((f) =>
-      f.filter((p) => p.startsWith("2026"))
+      f.filter((p) => p.startsWith("Photo/"))
     ),
     [
-      "2026/2026-08/20260822_100000_GOOD.jpg",
+      "Photo/2026/2026-08/20260822_100000_GOOD.jpg",
     ],
   );
   assertEquals(await listFiles(ws.unsorted), ["_no_date/broken.jpg"]);
@@ -209,9 +211,9 @@ Deno.test("エッジ: 二重投入しても重複が生成されない (冪等�
   assertEquals(totals.duplicate, 1);
   assertEquals(
     await listFiles(ws.archive).then((f) =>
-      f.filter((p) => p.startsWith("2026"))
+      f.filter((p) => p.startsWith("Photo/"))
     ),
-    ["2026/2026-08/20260822_143015_DSC01234.jpg"],
+    ["Photo/2026/2026-08/20260822_143015_DSC01234.jpg"],
   );
 });
 
@@ -223,9 +225,9 @@ Deno.test("エッジ: 連写 (同一秒・別連番) は全て保持される", 
   const { totals } = await pass(ws.cfg);
   assertEquals(totals.archived, 3);
   assertEquals(await listFiles(ws.archive), [
-    "2026/2026-08/20260822_143015_DSC01234.jpg",
-    "2026/2026-08/20260822_143015_DSC01235.jpg",
-    "2026/2026-08/20260822_143015_DSC01236.jpg",
+    "Photo/2026/2026-08/20260822_143015_DSC01234.jpg",
+    "Photo/2026/2026-08/20260822_143015_DSC01235.jpg",
+    "Photo/2026/2026-08/20260822_143015_DSC01236.jpg",
   ]);
 });
 
@@ -245,9 +247,9 @@ Deno.test("エッジ: 同名かつ同一秒で内容が違う場合、無言で�
   // 1 枚は整理され、もう 1 枚は失われずに退避されている
   assertEquals(
     await listFiles(ws.archive).then((f) =>
-      f.filter((p) => p.startsWith("2026"))
+      f.filter((p) => p.startsWith("Photo/"))
     ),
-    ["2026/2026-08/20260822_143015_DSC01234.jpg"],
+    ["Photo/2026/2026-08/20260822_143015_DSC01234.jpg"],
   );
   assertEquals(await listFiles(ws.unsorted), ["_conflicts/DSC01234.JPG"]);
 });
@@ -299,7 +301,7 @@ Deno.test("エッジ: 日本語・絵文字を含むファイル名でも処理�
   const { totals } = await pass(ws.cfg);
   assertEquals(totals.archived, 1);
   assertEquals(await listFiles(ws.archive), [
-    "2026/2026-08/20260822_143015_家族写真_🌸.jpg",
+    "Photo/2026/2026-08/20260822_143015_家族写真_🌸.jpg",
   ]);
 });
 
@@ -355,7 +357,7 @@ Deno.test("エッジ: 1200 件の一括投入でも全件処理される", async
   const { totals } = await pass(ws.cfg);
   assertEquals(totals.archived, 1200);
   assertEquals(
-    (await listFiles(join(ws.archive, "2026/2026-08"))).length,
+    (await listFiles(join(ws.archive, "Photo/2026/2026-08"))).length,
     1200,
   );
   assertEquals(await listFiles(ws.inbox), []);
@@ -367,7 +369,7 @@ Deno.test("エッジ: 階層を乱してから再実行すると正規の階層�
   await pass(ws.cfg);
   const canonical = join(
     ws.archive,
-    "2026/2026-08/20260822_143015_DSC01234.jpg",
+    "Photo/2026/2026-08/20260822_143015_DSC01234.jpg",
   );
 
   // 整理済みファイルを誤って _Inbox に戻してしまった状況を作る
@@ -376,9 +378,9 @@ Deno.test("エッジ: 階層を乱してから再実行すると正規の階層�
   assertEquals(totals.archived, 1);
   assertEquals(
     await listFiles(ws.archive).then((f) =>
-      f.filter((p) => p.startsWith("2026"))
+      f.filter((p) => p.startsWith("Photo/"))
     ),
-    ["2026/2026-08/20260822_143015_DSC01234.jpg"],
+    ["Photo/2026/2026-08/20260822_143015_DSC01234.jpg"],
   );
 });
 
@@ -397,7 +399,7 @@ Deno.test("エッジ: 新規作成したフォルダはグループ書き込み�
   const ws = await makeWorkspace({ dirMode: 0o775 });
   await makeJpeg(ws.inbox, "A.JPG", "2026:08:22 10:00:00");
   await pass(ws.cfg);
-  for (const dir of ["2026", "2026/2026-08"]) {
+  for (const dir of ["Photo", "Photo/2026", "Photo/2026/2026-08"]) {
     const info = await Deno.stat(join(ws.archive, dir));
     assertEquals(
       (info.mode! & 0o777).toString(8),
@@ -481,7 +483,7 @@ Deno.test("正常系: 書き出し形式のファイル名でも日時が二重�
   const { totals } = await pass(ws.cfg);
   assertEquals(totals.archived, 1);
   assertEquals(await listFiles(ws.archive), [
-    "2023/2023-06/20230613_191915_32028FD5.jpg",
+    "Photo/2023/2023-06/20230613_191915_32028FD5.jpg",
   ]);
 });
 
@@ -496,7 +498,7 @@ Deno.test("エッジ: 整理済みのファイルを再投入しても重複と�
   assertEquals(first.totals.archived, 1);
   const archived = join(
     ws.archive,
-    "2023/2023-07/20230706_090734_791EDE41.jpg",
+    "Photo/2023/2023-07/20230706_090734_791EDE41.jpg",
   );
   await Deno.stat(archived); // 想定した名前で存在すること
 
@@ -510,7 +512,7 @@ Deno.test("エッジ: 整理済みのファイルを再投入しても重複と�
   );
   assertEquals(second.totals.duplicate, 1);
   assertEquals(
-    await listFiles(join(ws.archive, "2023/2023-07")),
+    await listFiles(join(ws.archive, "Photo/2023/2023-07")),
     ["20230706_090734_791EDE41.jpg"],
   );
 });
@@ -526,7 +528,7 @@ Deno.test("エッジ: 二重名で整理済みのファイルは正規名に収�
   const { totals } = await pass(ws.cfg);
   assertEquals(totals.archived, 1);
   assertEquals(await listFiles(ws.archive), [
-    "2023/2023-07/20230706_090734_791EDE41.jpg",
+    "Photo/2023/2023-07/20230706_090734_791EDE41.jpg",
   ]);
 });
 
@@ -540,6 +542,8 @@ Deno.test("設定: 既定値が主用途で破綻しないこと", () => {
     "DIR_MODE",
     "STABLE_SECONDS",
     "DUPLICATE_POLICY",
+    "PHOTO_SUBDIR",
+    "MOVIE_SUBDIR",
   ];
   const saved = new Map(keys.map((k) => [k, Deno.env.get(k)]));
   try {
@@ -549,6 +553,10 @@ Deno.test("設定: 既定値が主用途で破綻しないこと", () => {
     // コンテナを root で動かし、別ユーザーが SMB 等で投入する構成が主用途。
     // 775 だと投入できないため既定は 777 でなければならない。
     assertEquals(cfg.dirMode.toString(8), "777");
+
+    // 既定で静止画と動画をルート直下で分ける
+    assertEquals(cfg.photoSubdir, "Photo");
+    assertEquals(cfg.movieSubdir, "Movie");
 
     assertEquals(cfg.archive, "/data");
     assertEquals(cfg.inbox, "/data/_Inbox");
@@ -593,6 +601,66 @@ Deno.test("正常系: moov が末尾にある動画でも日時を読める", as
   assertEquals(totals.archived, 1);
   // UTC 2026-07-31 16:00 は JST 2026-08-01 01:00
   assertEquals(await listFiles(ws.archive), [
-    "2026/2026-08/20260801_010000_MOV_END.mp4",
+    "Movie/2026/2026-08/20260801_010000_MOV_END.mp4",
   ]);
+});
+
+// --------------------------------------------- 静止画と動画の分離
+
+Deno.test("種別判定: MIME が video/ で始まるものを動画とみなす", () => {
+  assertEquals(mediaKind("video/mp4"), "movie");
+  assertEquals(mediaKind("video/quicktime"), "movie");
+  assertEquals(mediaKind("image/jpeg"), "photo");
+  assertEquals(mediaKind("image/x-fujifilm-raf"), "photo");
+  // 判定できないものは静止画として扱う
+  assertEquals(mediaKind(null), "photo");
+  assertEquals(mediaKind("application/octet-stream"), "photo");
+});
+
+Deno.test("正常系: 静止画と動画がルート直下で分かれる", async () => {
+  const ws = await makeWorkspace();
+  await makeJpeg(ws.inbox, "DSC01234.JPG", "2026:08:22 14:30:15");
+  await makeJpeg(ws.inbox, "DSC01234.RAF", "2026:08:22 14:30:15");
+  await makeMp4(ws.inbox, "MOV_0001.MP4", "2026:08:22 05:30:15");
+  const { totals } = await pass(ws.cfg);
+  assertEquals(totals.archived, 3);
+  assertEquals(await listFiles(ws.archive), [
+    // 動画は Movie/ 配下
+    "Movie/2026/2026-08/20260822_143015_MOV_0001.mp4",
+    // RAW と JPG は両方とも静止画なので隣り合う
+    "Photo/2026/2026-08/20260822_143015_DSC01234.jpg",
+    "Photo/2026/2026-08/20260822_143015_DSC01234.raf",
+  ]);
+});
+
+Deno.test("設定: サブフォルダ名を空にすると従来どおり直下に置かれる", async () => {
+  const ws = await makeWorkspace({ photoSubdir: "", movieSubdir: "" });
+  await makeJpeg(ws.inbox, "A.JPG", "2026:08:22 10:00:00");
+  await makeMp4(ws.inbox, "B.MP4", "2026:08:22 01:00:00");
+  await pass(ws.cfg);
+  assertEquals(await listFiles(ws.archive), [
+    "2026/2026-08/20260822_100000_A.jpg",
+    "2026/2026-08/20260822_100000_B.mp4",
+  ]);
+});
+
+Deno.test("設定: サブフォルダ名を変更できる", async () => {
+  const ws = await makeWorkspace({ photoSubdir: "写真", movieSubdir: "動画" });
+  await makeJpeg(ws.inbox, "A.JPG", "2026:08:22 10:00:00");
+  await makeMp4(ws.inbox, "B.MP4", "2026:08:22 01:00:00");
+  await pass(ws.cfg);
+  assertEquals(await listFiles(ws.archive), [
+    "写真/2026/2026-08/20260822_100000_A.jpg",
+    "動画/2026/2026-08/20260822_100000_B.mp4",
+  ]);
+});
+
+Deno.test("エッジ: 分離後も同じ動画を再投入すれば重複として検知される", async () => {
+  const ws = await makeWorkspace();
+  await makeMp4(ws.inbox, "MOV_0001.MP4", "2026:08:22 05:30:15");
+  await pass(ws.cfg);
+  await makeMp4(ws.inbox, "MOV_0001.MP4", "2026:08:22 05:30:15");
+  const { totals } = await pass(ws.cfg);
+  assertEquals(totals.archived, 0);
+  assertEquals(totals.duplicate, 1);
 });
