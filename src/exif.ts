@@ -29,11 +29,16 @@ export function parseExifDate(raw: unknown): Timestamp | null {
   const m = raw.match(/^(\d{4}):(\d{2}):(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/);
   if (!m) return null;
   const [year, month, day, hour, minute, second] = m.slice(1).map(Number);
-  // 年月日が 0 のものは「未設定」を意味する
-  if (year < 1900 || month < 1 || month > 12 || day < 1 || day > 31) {
-    return null;
-  }
+  // 年月日が 0 のものは「未設定」を意味する。
+  // 下限を 1800 にしているのは、フィルム写真をスキャンして
+  // 撮影年を書き込んだファイルを取りこぼさないため。
+  if (year < 1800 || year > 9999) return null;
+  if (month < 1 || month > 12) return null;
   if (hour > 23 || minute > 59 || second > 59) return null;
+  // 存在しない日付 (2月30日など) を弾く。
+  // 放置すると実在しない日付のフォルダが作られる。
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  if (day < 1 || day > daysInMonth) return null;
   return { year, month, day, hour, minute, second };
 }
 

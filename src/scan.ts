@@ -1,4 +1,4 @@
-import { join } from "jsr:@std/path@^1";
+import { join } from "@std/path";
 import type { Config } from "./config.ts";
 import { log } from "./log.ts";
 
@@ -18,16 +18,28 @@ const IGNORED_EXACT = new Set([
 /** 無視すべき名前か判定する。ドットで始まるものは全て対象 (.DS_Store, ._*, .@__thumb 等)。 */
 export function isIgnored(name: string): boolean {
   if (name.startsWith(".")) return true;
-  if (name.endsWith(".part")) return true; // 本ツール自身の一時ファイル
+  // 大小を区別しない共有で取りこぼさないよう小文字化して比較する
+  if (name.toLowerCase().endsWith(".part")) return true;
   return IGNORED_EXACT.has(name);
 }
 
 interface Seen {
   size: number;
   mtimeMs: number;
-  /** このサイズ・mtime の組み合わせを最初に観測した時刻。 */
+  /** このサイズ・mtime の組み合わせを最初に観測した時刻 (単調時計)。 */
   seenAt: number;
+  /** 同じサイズ・mtime を連続で観測した回数。 */
+  observations: number;
 }
+
+/**
+ * 経過時間の計測に使う単調時計。
+ *
+ * 壁時計 (`Date.now`) を使うと、RTC を持たない機器が起動直後に
+ * NTP で時刻を数時間ジャンプさせた際、転送中のファイルを
+ * 「安定した」と誤判定する。時刻が巻き戻った場合は逆に永久に待ち続ける。
+ */
+const monotonicMs = (): number => performance.now();
 
 /**
  * 転送完了を待つための観測記録。
@@ -44,14 +56,17 @@ export class StabilityTracker {
     mtimeMs: number,
     stableSeconds: number,
   ): boolean {
-    const now = Date.now();
+    const now = monotonicMs();
     const prev = this.#seen.get(path);
     if (!prev || prev.size !== size || prev.mtimeMs !== mtimeMs) {
-      this.#seen.set(path, { size, mtimeMs, seenAt: now });
+      this.#seen.set(path, { size, mtimeMs, seenAt: now, observations: 1 });
       // 移行作業のように書き込みが起きない前提なら即座に処理してよい
       return stableSeconds === 0;
     }
-    return now - prev.seenAt >= stableSeconds * 1000;
+    prev.observations++;
+    // 時間の経過に加えて 2 回以上の観測を求める。
+    // 時計の異常だけで「安定」と判定されるのを防ぐ。
+    return prev.observations >= 2 && now - prev.seenAt >= stableSeconds * 1000;
   }
 
   /** 既に存在しないファイルの記録を捨て、メモリの肥大化を防ぐ。 */
@@ -99,7 +114,14 @@ export async function scanInbox(
         await walk(path);
         continue;
       }
-      if (!entry.isFile) continue; // シンボリックリンク等は対象外
+      if (!entry.isFile) {
+        // 無言で放置すると利用者は処理済みだと思い込む
+        log.warn("通常ファイルではないため対象外", {
+          path,
+          symlink: entry.isSymlink,
+        });
+        continue;
+      }
 
       // exiftool へは改行区切りでパスを渡すため、改行を含む名前は扱えない
       if (path.includes("\n")) {
@@ -139,27 +161,83 @@ export async function scanInbox(
  * `_Inbox` 配下に残った空フォルダを削除する。
  * フォルダ構造ごと投入された場合に、殻だけが残らないようにする。
  * 無視対象のファイル (.DS_Store 等) が残るフォルダは空ではないので削除しない。
+ *
+ * **2 回連続で空だったフォルダだけを削除する。**
+ * コピー中のクライアントが作った直後の空フォルダを消すと、
+ * 続く書き込みが「パスが見つからない」で失敗する。
+ * 一巡待てば、作成直後のフォルダを消してしまう窓を塞げる。
  */
-export async function removeEmptyDirs(root: string): Promise<number> {
-  let removed = 0;
-  const visit = async (dir: string): Promise<void> => {
+export class EmptyDirReaper {
+  #seenEmpty = new Set<string>();
+
+  async sweep(root: string): Promise<number> {
+    let removed = 0;
+    const stillEmpty = new Set<string>();
+
+    /** 戻り値: このフォルダ配下から何かを削除したか。 */
+    const visit = async (dir: string): Promise<boolean> => {
+      let entries: Deno.DirEntry[];
+      try {
+        entries = [...Deno.readDirSync(dir)];
+      } catch {
+        return false;
+      }
+      let removedChild = false;
+      for (const entry of entries) {
+        if (entry.isDirectory && !entry.isSymlink) {
+          if (await visit(join(dir, entry.name))) removedChild = true;
+        }
+      }
+      if (dir === root) return removedChild; // 監視対象のルートは残す
+      try {
+        if ([...Deno.readDirSync(dir)].length !== 0) return removedChild;
+      } catch {
+        return removedChild;
+      }
+      // 自分が子を消した結果として空になったなら、外部の書き込みとは無関係。
+      // その場合は待たずに削除してよい (入れ子が 1 階層ずつしか消えないのを避ける)。
+      if (!removedChild && !this.#seenEmpty.has(dir)) {
+        // 今回初めて空だと分かった。コピー中の可能性があるのでまだ消さない
+        stillEmpty.add(dir);
+        return removedChild;
+      }
+      try {
+        await Deno.remove(dir);
+        return true;
+      } catch {
+        return removedChild; // 消せなくても処理は続行する
+      }
+    };
+
+    const visitRoot = async (): Promise<void> => {
+      await visit(root);
+    };
+    // 削除件数は再帰の戻り値では数えにくいため、走査前後の差分で数える
+    const before = countDirs(root);
+    await visitRoot();
+    removed = before - countDirs(root);
+    this.#seenEmpty = stillEmpty;
+    return removed;
+  }
+}
+
+/** ルート配下のフォルダ数を数える (ルート自身は含めない)。 */
+function countDirs(root: string): number {
+  let n = 0;
+  const walk = (dir: string) => {
     let entries: Deno.DirEntry[];
     try {
       entries = [...Deno.readDirSync(dir)];
     } catch {
       return;
     }
-    for (const entry of entries) {
-      if (entry.isDirectory) await visit(join(dir, entry.name));
-    }
-    if (dir === root) return; // 監視対象のルートは残す
-    try {
-      if ([...Deno.readDirSync(dir)].length === 0) {
-        await Deno.remove(dir);
-        removed++;
+    for (const e of entries) {
+      if (e.isDirectory && !e.isSymlink) {
+        n++;
+        walk(join(dir, e.name));
       }
-    } catch { /* 消せなくても処理は続行する */ }
+    }
   };
-  await visit(root);
-  return removed;
+  walk(root);
+  return n;
 }

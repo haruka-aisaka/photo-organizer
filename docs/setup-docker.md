@@ -25,7 +25,7 @@ docker run -d \
   -v /path/to/your/photos:/data \
   -e TZ=Asia/Tokyo \
   --memory 256m \
-  ghcr.io/haruka-aisaka/photo-organizer:0.2.0
+  ghcr.io/haruka-aisaka/photo-organizer:0.3.0
 ```
 
 ### Docker Compose
@@ -48,7 +48,7 @@ INFO 起動 inbox="/data/_Inbox" archive="/data" unsorted="/data/_Unsorted" ...
 `_Inbox` に写真を 1 枚置く。数秒から 1 分ほどで移動する。
 
 ```
-INFO 整理完了 source="/data/_Inbox/DSCF0947.JPG" destination="/data/2026/2026-08/20260819_065654_DSCF0947.jpg" detail="DateTimeOriginal"
+INFO 整理完了 source="/data/_Inbox/DSCF0947.JPG" destination="/data/Photo/2026/2026-08/20260819_065654_DSCF0947.jpg" detail="DateTimeOriginal"
 ```
 
 あわせて、**作られたディレクトリ内のファイルを自分のユーザーで削除できるか**確認する。
@@ -72,7 +72,7 @@ docker compose -f docker-compose.build.yml up -d --build
 
 ## タイムゾーンについて
 
-`TZ` は必ず自分の地域に合わせること。既定は UTC。
+`TZ` は必ず自分の地域に合わせること。イメージの既定は `UTC`。
 
 動画 (MP4 など) の作成日時は仕様上 UTC で記録されるため、
 本ツールは `TZ` に従ってローカル時刻へ変換してから振り分ける。

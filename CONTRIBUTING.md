@@ -25,7 +25,7 @@ docker run --rm -v "$PWD/src:/app/src:ro" \
 `src` と `test` をマウントするので、コードを変えても再ビルドは不要。
 
 ```bash
-docker run --rm \
+docker run --rm -e TZ=Asia/Tokyo \
   -v "$PWD/src:/app/src:ro" \
   -v "$PWD/test:/app/test:ro" \
   -v "$PWD/test/readonly:/readonly:ro" \
@@ -33,9 +33,15 @@ docker run --rm \
   test --allow-all test/e2e_test.ts
 ```
 
+`TZ` は必ず指定する。UTC から JST への変換を検証しているため、
+イメージの既定値 (`UTC`) のままだと落ちる。
+
 特定のテストだけ実行する場合。
 
 ```bash
+docker run --rm -e TZ=Asia/Tokyo \
+  -v "$PWD/src:/app/src:ro" -v "$PWD/test:/app/test:ro" \
+  --entrypoint deno photo-organizer:dev \
   test --allow-all --filter "冪等" test/e2e_test.ts
 ```
 
@@ -119,7 +125,8 @@ docker load -i /tmp/docker.tar
 
 ## リリース手順
 
-1. `docker-compose.yml` と `docs/` 内のバージョン参照を更新する
+1. `README.md` / `docker-compose.yml` / `docs/` 内のバージョン参照を更新する
+   (`grep -rn 'photo-organizer:0' README.md docs/ docker-compose.yml` で漏れを確認)
 2. 変更内容をコミットする
 3. タグを打って push する
 

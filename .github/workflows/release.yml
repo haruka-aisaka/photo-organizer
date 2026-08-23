@@ -9,10 +9,6 @@ on:
         description: "バージョン (例: 0.1.3)"
         required: true
 
-permissions:
-  contents: write
-  packages: write
-
 env:
   IMAGE: ghcr.io/${{ github.repository }}
 
@@ -20,12 +16,14 @@ jobs:
   test:
     name: リリース前テスト
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v5
       - run: docker build -t photo-organizer:ci .
       - name: E2E テスト
         run: |
-          docker run --rm \
+          docker run --rm -e TZ=Asia/Tokyo \
             -v "$PWD/src:/app/src:ro" \
             -v "$PWD/test:/app/test:ro" \
             -v "$PWD/test/readonly:/readonly:ro" \
@@ -36,17 +34,26 @@ jobs:
     name: イメージの公開と配布物の作成
     needs: test
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
     steps:
       - uses: actions/checkout@v5
 
       - name: バージョンを決定
         id: version
+        env:
+          # 入力値をシェルに直接展開しない (コマンド注入を避ける)
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if [ -n "${{ inputs.version }}" ]; then
-            VERSION="${{ inputs.version }}"
+          if [ -n "$INPUT_VERSION" ]; then
+            VERSION="$INPUT_VERSION"
           else
             VERSION="${GITHUB_REF_NAME#v}"
           fi
+          case "$VERSION" in
+            *[!0-9.]*|"") echo "バージョン形式が不正: $VERSION"; exit 1 ;;
+          esac
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "リリースバージョン: $VERSION"
 
@@ -63,11 +70,17 @@ jobs:
       # linux/amd64 と linux/arm64 のマルチアーキテクチャイメージを公開する
       - name: マルチアーキテクチャイメージを push
         run: |
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.version }}"
+          TAGS=(--tag "$IMAGE:$VERSION")
+          # 過去バージョンを手動実行したときに latest を巻き戻さない
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            TAGS+=(--tag "$IMAGE:latest")
+          fi
           docker buildx build \
             --platform linux/amd64,linux/arm64 \
             --provenance=false --sbom=false \
-            --tag "$IMAGE:${{ steps.version.outputs.version }}" \
-            --tag "$IMAGE:latest" \
+            "${TAGS[@]}" \
             --cache-from type=gha --cache-to type=gha,mode=max \
             --push .
 
@@ -75,6 +88,8 @@ jobs:
       # docker save の出力は OCI アーカイブ形式で、
       # 古い Docker (QNAP Container Station 等) は読み込めないため。
       - name: 配布用アーカイブを作成
+        env:
+          SKOPEO: quay.io/skopeo/stable:v1.22.2
         run: |
           set -euo pipefail
           VERSION="${{ steps.version.outputs.version }}"
@@ -96,18 +111,20 @@ jobs:
               --cache-from type=gha \
               --load .
 
-            docker save -o "$WORK/oci-$ARCH.tar" "photo-organizer:$VERSION"
-            chmod 644 "$WORK/oci-$ARCH.tar"
-
-            docker run --rm -v "$WORK:/work" quay.io/skopeo/stable:latest copy \
-              "oci-archive:/work/oci-$ARCH.tar" \
+            # docker save の出力形式はイメージストアの実装によって
+            # OCI アーカイブとレガシー形式のどちらにもなる。
+            # docker-daemon から直接読めば実装差に依存しない。
+            docker run --rm \
+              -v /var/run/docker.sock:/var/run/docker.sock \
+              -v "$WORK:/work" "$SKOPEO" copy \
+              "docker-daemon:photo-organizer:$VERSION" \
               "docker-archive:/work/docker-$ARCH.tar:photo-organizer:$VERSION"
 
             gzip -c "$WORK/docker-$ARCH.tar" \
               > "dist/photo-organizer-$VERSION-$ARCH-docker.tar.gz"
 
             docker rmi "photo-organizer:$VERSION" || true
-            rm -f "$WORK/oci-$ARCH.tar" "$WORK/docker-$ARCH.tar"
+            rm -f "$WORK/docker-$ARCH.tar"
             echo "::endgroup::"
           done
 
@@ -139,14 +156,36 @@ jobs:
           done
 
       # 配布するアーカイブが実際に読み込めることを確認する
-      - name: 往復検証 (amd64)
+      # 配布するアーカイブを実際に読み込み、実 ENTRYPOINT で 1 枚整理させる。
+      # NAS 利用者がダウンロードするのは arm64 なので、そちらも必ず検証する。
+      - name: 往復検証 (両アーキテクチャ)
         run: |
           set -euo pipefail
           VERSION="${{ steps.version.outputs.version }}"
-          gunzip -c "dist/photo-organizer-$VERSION-amd64-docker.tar.gz" > /tmp/verify.tar
-          docker load -i /tmp/verify.tar
-          docker run --rm --entrypoint sh "photo-organizer:$VERSION" -c \
-            'exiftool -ver && deno --version | head -1'
+          for ARCH in amd64 arm64; do
+            echo "::group::$ARCH の往復検証"
+            docker rmi "photo-organizer:$VERSION" 2>/dev/null || true
+            gunzip -c "dist/photo-organizer-$VERSION-$ARCH-docker.tar.gz" \
+              > "$RUNNER_TEMP/verify.tar"
+            docker load -i "$RUNNER_TEMP/verify.tar"
+
+            WORK="$RUNNER_TEMP/verify-$ARCH"
+            rm -rf "$WORK"; mkdir -p "$WORK/_Inbox"
+            cp test/fixtures/tiny.jpg "$WORK/_Inbox/DSC00001.jpg"
+            docker run --rm -v "$WORK:/data" \
+              --entrypoint exiftool "photo-organizer:$VERSION" \
+              -q -overwrite_original \
+              -DateTimeOriginal="2026:08:19 06:56:54" /data/_Inbox/DSC00001.jpg
+
+            docker run --rm -v "$WORK:/data" \
+              -e TZ=Asia/Tokyo -e RUN_ONCE=1 -e STABLE_SECONDS=0 \
+              "photo-organizer:$VERSION" | tee "$RUNNER_TEMP/verify-$ARCH.log"
+
+            grep -q 'archived=1' "$RUNNER_TEMP/verify-$ARCH.log"
+            test -f "$WORK/Photo/2026/2026-08/20260819_065654_DSC00001.jpg"
+            rm -f "$RUNNER_TEMP/verify.tar"
+            echo "::endgroup::"
+          done
 
       - name: チェックサムを生成
         run: |

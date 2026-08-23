@@ -5,7 +5,10 @@
 
 ## このツールが守るべき不変条件
 
-変更を加える際、以下を壊してはならない。**すべて E2E テストで担保されている。**
+変更を加える際、以下を壊してはならない。
+E2E テストで検証しているが、**すべての経路が網羅されているとは限らない。**
+テストが通ることは「壊していない」ことの証明にはならない。
+不変条件に触る変更をしたら、その経路のテストが実際に存在するか確認すること。
 
 1. **写真を失わない** — 判断できないファイルは削除せず `_Unsorted` へ退避する。
    移動に失敗した場合も原本を残す
@@ -51,8 +54,14 @@ docker build -t photo-organizer:dev .
 docker run --rm -v "$PWD/src:/app/src:ro" \
   --entrypoint deno photo-organizer:dev check src/main.ts
 
+# lint
+docker run --rm -v "$PWD/src:/app/src:ro" -v "$PWD/test:/app/test:ro" \
+  --entrypoint deno photo-organizer:dev lint src/ test/
+
 # テスト (src と test をマウントするので再ビルド不要)
-docker run --rm \
+# TZ は必ず指定する。UTC から JST への変換を検証しているため、
+# イメージの既定値 (UTC) のままだと落ちる。
+docker run --rm -e TZ=Asia/Tokyo \
   -v "$PWD/src:/app/src:ro" \
   -v "$PWD/test:/app/test:ro" \
   -v "$PWD/test/readonly:/readonly:ro" \
@@ -89,6 +98,13 @@ docker run --rm \
 JPEG の中身に `.ARW` という名前を付けたファイルへの書き込みは失敗する。
 テストでフィクスチャを作る際は、`.jpg` として EXIF を書いてから改名する
 (`test/helpers.ts` の `makeJpeg` がそうしている)。
+
+### 移動に `rename` を使ってはならない
+
+`rename(2)` は既存の移動先を無言で上書きする。
+存在チェックと移動の間に別プロセスが割り込むと、写真が黙って消える。
+`Deno.link` か `Deno.open({createNew:true})` を使い、
+存在チェックと作成を原子的に行うこと (`moveExclusive` がそれをしている)。
 
 ### exiftool に `-fast2` を付けてはならない
 

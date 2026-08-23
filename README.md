@@ -37,7 +37,7 @@ photos/
 ## 動作条件
 
 - Docker が動作する環境 (linux/amd64 または linux/arm64)
-- 空きメモリ 256MB 程度
+- 空きメモリ 256MB 程度 (実測ピークは約 39MiB)
 
 ## クイックスタート
 
@@ -47,7 +47,8 @@ docker run -d \
   --restart unless-stopped \
   -v /path/to/your/photos:/data \
   -e TZ=Asia/Tokyo \
-  ghcr.io/haruka-aisaka/photo-organizer:0.2.0
+  --memory 256m \
+  ghcr.io/haruka-aisaka/photo-organizer:0.3.0
 ```
 
 `/path/to/your/photos/_Inbox` にファイルを置くと自動的に整理される。
@@ -96,8 +97,8 @@ RAW と JPG はどちらも静止画なので、これまで通り同じフォ�
 
 | 変数 | 既定値 | 説明 |
 |---|---|---|
-| `TZ` | `UTC` | 撮影日時の解釈に使うタイムゾーン |
-| `ARCHIVE_DIR` | `/data` | 整理先のルート。直下に `年/年-月/` を作る |
+| `TZ` | `UTC` | 撮影日時の解釈に使うタイムゾーン。**必ず自分の地域を指定する** |
+| `ARCHIVE_DIR` | `/data` | 整理先のルート。直下に `種別/年/年-月/` を作る |
 | `INBOX_DIR` | `$ARCHIVE_DIR/_Inbox` | 監視対象 |
 | `UNSORTED_DIR` | `$ARCHIVE_DIR/_Unsorted` | 退避先 |
 | `PHOTO_SUBDIR` | `Photo` | 静止画を入れるルート直下のフォルダ名。空文字なら直下 |
@@ -135,14 +136,15 @@ SMB や NFS 経由で `_Inbox` に投入する**構成が主用途のため。
 | [docs/operations.md](docs/operations.md) | 日常運用・一括移行・トラブルシュート |
 | [docs/design-decisions.md](docs/design-decisions.md) | 設計判断とその根拠 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 開発・テスト手順 |
+| [CHANGELOG.md](CHANGELOG.md) | 変更履歴。更新時は必ず確認すること |
 
 ## 動作実績
 
 | 項目 | 結果 |
 |---|---|
-| E2E テスト | 36 件 |
+| E2E テスト | 58 件 |
 | 1,200 件の一括処理 | 17 秒 (Raspberry Pi 4 / arm64) |
-| ピークメモリ | 約 39MiB (上限 192MB で OOM なし) |
+| ピークメモリ | 約 39MiB (上限 192MB でも OOM なし) |
 | 実機での 502 件処理 | 約 15 秒 (QNAP TS-216G / Cortex-A55) |
 
 読み取り確認済みの形式: JPEG / Fujifilm RAF / MP4 / MOV
@@ -156,6 +158,7 @@ SMB や NFS 経由で `_Inbox` に投入する**構成が主用途のため。
 - 改行を含むファイル名は処理できない。
   exiftool へは改行区切りでパスを渡すため。該当ファイルはエラーログに出力し、移動しない
 - `_Inbox` に残った `.DS_Store` などの隠しファイルは無視するだけで削除しない
+- `_Inbox` 内のシンボリックリンクは処理しない (警告ログを出して残す)
 - 撮影日時を持たないファイルは整理できない。`_Unsorted/_no_date/` へ退避される
 - **動画の日時がカメラによってずれる可能性がある**。
   QuickTime / MP4 の日時は仕様上 UTC だが、ローカル時刻を書き込む
@@ -169,6 +172,15 @@ SMB や NFS 経由で `_Inbox` に投入する**構成が主用途のため。
   # そのカメラはローカル時刻を書いている (ずれる)
   exiftool -api QuickTimeUTC=0 -QuickTime:CreateDate 動画ファイル
   ```
+
+- **転送が長時間止まると中途半端なファイルを掴む可能性がある**。
+  転送完了の判定はサイズと更新時刻の変化で行うため、`STABLE_SECONDS` を超えて
+  転送が停滞すると「完了した」と誤判定する。
+  回線が不安定な環境では `STABLE_SECONDS` を大きくするか、
+  別の場所にコピーしてから `_Inbox` へ移動する運用にする
+  (同一ファイルシステム内の移動は瞬時に完了するため、中途半端な状態が存在しない)
+- **空フォルダの削除は 1 巡遅れる**。コピー中のクライアントが作った直後の
+  フォルダを削除すると書き込みが失敗するため、2 巡連続で空だったものだけを削除する
 
 ## ライセンス
 

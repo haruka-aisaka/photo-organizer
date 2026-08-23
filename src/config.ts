@@ -62,16 +62,68 @@ function bool(name: string, fallback: boolean): boolean {
   return ["1", "true", "yes", "on"].includes(raw.toLowerCase());
 }
 
+/**
+ * パーミッションを 8 進数の文字列として読む。
+ *
+ * `parseInt("999", 8)` や `parseInt("0o777", 8)` は NaN になり、
+ * `Deno.chmod(dir, NaN)` は例外を投げずにモード 0 を設定してしまう。
+ * そうなると誰もフォルダにアクセスできなくなるため、起動時に弾く。
+ */
+function mode(name: string, fallback: string): number {
+  const raw = str(name, fallback);
+  if (!/^[0-7]{3,4}$/.test(raw)) {
+    throw new Error(
+      `${name} は 3〜4 桁の 8 進数で指定してください (例: 777): ${raw}`,
+    );
+  }
+  return parseInt(raw, 8);
+}
+
+/** `child` が `parent` の配下にあるか。 */
+function isInside(child: string, parent: string): boolean {
+  const norm = (p: string) => (p.endsWith("/") ? p : `${p}/`);
+  return norm(child).startsWith(norm(parent));
+}
+
 export function loadConfig(): Config {
   const archive = str("ARCHIVE_DIR", "/data");
   const policy = str("DUPLICATE_POLICY", "quarantine");
   if (policy !== "quarantine" && policy !== "delete") {
     throw new Error(`DUPLICATE_POLICY は quarantine か delete のみ: ${policy}`);
   }
+  const inbox = str("INBOX_DIR", `${archive}/_Inbox`);
+  const unsorted = str("UNSORTED_DIR", `${archive}/_Unsorted`);
+
+  for (
+    const [name, value] of [
+      ["ARCHIVE_DIR", archive],
+      ["INBOX_DIR", inbox],
+      ["UNSORTED_DIR", unsorted],
+    ] as const
+  ) {
+    if (!value.startsWith("/")) {
+      throw new Error(`${name} は絶対パスで指定してください: ${value}`);
+    }
+  }
+
+  // 退避先が監視対象の配下にあると、退避したファイルを再発見して
+  // 巡回ごとに名前が伸び続ける (最終的にファイル名の長さ上限に達する)。
+  if (isInside(unsorted, inbox)) {
+    throw new Error(
+      `UNSORTED_DIR を INBOX_DIR の配下に置くことはできません: ${unsorted} は ${inbox} の中にあります`,
+    );
+  }
+  // 整理先が監視対象の配下にあると、整理したファイルを再発見してしまう。
+  if (isInside(archive, inbox)) {
+    throw new Error(
+      `ARCHIVE_DIR を INBOX_DIR の配下に置くことはできません: ${archive} は ${inbox} の中にあります`,
+    );
+  }
+
   return {
-    inbox: str("INBOX_DIR", `${archive}/_Inbox`),
+    inbox,
     archive,
-    unsorted: str("UNSORTED_DIR", `${archive}/_Unsorted`),
+    unsorted,
     stableSeconds: num("STABLE_SECONDS", 5),
     batchSize: Math.max(1, num("BATCH_SIZE", 200)),
     duplicatePolicy: policy,
@@ -81,6 +133,6 @@ export function loadConfig(): Config {
     logEach: bool("LOG_EACH", true),
     photoSubdir: str("PHOTO_SUBDIR", "Photo"),
     movieSubdir: str("MOVIE_SUBDIR", "Movie"),
-    dirMode: parseInt(str("DIR_MODE", "777"), 8),
+    dirMode: mode("DIR_MODE", "777"),
   };
 }

@@ -1,4 +1,4 @@
-import { join } from "jsr:@std/path@^1";
+import { join } from "@std/path";
 import type { Config } from "../src/config.ts";
 
 export const FIXTURE_JPEG = "/app/test/fixtures/tiny.jpg";
@@ -123,7 +123,7 @@ export async function makeGarbage(
 }
 
 /** ルート以下の全ファイルを相対パスの昇順で返す。 */
-export async function listFiles(root: string): Promise<string[]> {
+export function listFiles(root: string): string[] {
   const out: string[] = [];
   const walk = (dir: string, prefix: string) => {
     let entries: Deno.DirEntry[];
@@ -143,7 +143,7 @@ export async function listFiles(root: string): Promise<string[]> {
 }
 
 /** ルート以下のディレクトリを相対パスの昇順で返す。 */
-export async function listDirs(root: string): Promise<string[]> {
+export function listDirs(root: string): string[] {
   const out: string[] = [];
   const walk = (dir: string, prefix: string) => {
     for (const e of Deno.readDirSync(dir)) {

@@ -1,6 +1,6 @@
 import { loadConfig } from "./config.ts";
-import { ensureDirs, runPass } from "./run.ts";
-import { StabilityTracker } from "./scan.ts";
+import { ensureDirs, runPass, RunState } from "./run.ts";
+
 import { log } from "./log.ts";
 
 /** inotify のイベントかタイムアウトのどちらか早い方まで待つ仕組み。 */
@@ -27,7 +27,17 @@ function createWaiter() {
 }
 
 async function main(): Promise<void> {
-  const cfg = loadConfig();
+  let cfg;
+  try {
+    cfg = loadConfig();
+  } catch (e) {
+    // 設定ミスで素のスタックトレースを出すと原因が分かりにくく、
+    // restart 付きで動かしていると延々とクラッシュを繰り返す。
+    log.error("設定が不正なため起動できません", {
+      reason: e instanceof Error ? e.message : String(e),
+    });
+    Deno.exit(2);
+  }
   log.info("起動", {
     inbox: cfg.inbox,
     archive: cfg.archive,
@@ -41,35 +51,47 @@ async function main(): Promise<void> {
 
   if (!cfg.dryRun) await ensureDirs(cfg);
 
-  const tracker = new StabilityTracker();
+  const state = new RunState();
 
   // 1 回だけ走らせるモード。移行作業と E2E テストで使う。
   if (cfg.runOnce) {
-    const { totals } = await runPass(cfg, tracker);
+    const { totals } = await runPass(cfg, state);
     Deno.exit(totals.error + totals.conflict > 0 ? 1 : 0);
   }
 
   let stopping = false;
   const waiter = createWaiter();
+  // 停止時に監視を閉じないとイテレータがイベントループを掴み続け、
+  // プロセスが終了しない (docker stop が毎回 SIGKILL になる)。
+  let watcher: Deno.FsWatcher | undefined;
+  const handlers: Array<[Deno.Signal, () => void]> = [];
+
   for (const signal of ["SIGTERM", "SIGINT"] as const) {
-    Deno.addSignalListener(signal, () => {
+    const handler = () => {
       log.info("停止要求を受信", { signal });
       stopping = true;
+      try {
+        watcher?.close();
+      } catch { /* 既に閉じている場合は無視 */ }
       waiter.wake();
-    });
+    };
+    Deno.addSignalListener(signal, handler);
+    handlers.push([signal, handler]);
   }
 
   // 監視は保険であり主役ではない。イベントを取りこぼしても
   // pollIntervalMs ごとの走査で必ず回収される。
-  (async () => {
+  const watching = (async () => {
     while (!stopping) {
       try {
-        const watcher = Deno.watchFs(cfg.inbox, { recursive: true });
+        watcher = Deno.watchFs(cfg.inbox, { recursive: true });
         for await (const _event of watcher) {
           waiter.wake();
           if (stopping) break;
         }
+        if (stopping) break;
       } catch (e) {
+        if (stopping) break;
         log.warn("監視が中断した。走査で継続する", { error: String(e) });
         await waiter.wait(5_000);
       }
@@ -90,7 +112,8 @@ async function main(): Promise<void> {
         if (stopping) break;
       }
       lastPassAt = Date.now();
-      const { pending } = await runPass(cfg, tracker);
+      const { pending } = await runPass(cfg, state, () => stopping);
+      if (stopping) break;
       // 転送待ちがあるなら次の判定時刻まで、なければ保険の間隔まで待つ
       const delay = pending > 0
         ? Math.max(1_000, cfg.stableSeconds * 1000)
@@ -101,6 +124,14 @@ async function main(): Promise<void> {
       await waiter.wait(10_000);
     }
   }
+  // 後片付け。これを怠るとプロセスが終了せず SIGKILL を待つことになる。
+  try {
+    (watcher as Deno.FsWatcher | undefined)?.close();
+  } catch { /* 無視 */ }
+  for (const [signal, handler] of handlers) {
+    Deno.removeSignalListener(signal, handler);
+  }
+  await watching.catch(() => {});
   log.info("終了");
 }
 

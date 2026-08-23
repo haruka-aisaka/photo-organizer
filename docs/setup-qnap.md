@@ -32,7 +32,7 @@ File Station でフォルダのプロパティを開いて実パスを確認す�
 NAS がインターネットに接続できる場合はこちらが簡単。
 
 1. Container Station → **Images** → **Pull**
-2. イメージ名に `ghcr.io/haruka-aisaka/photo-organizer:0.2.0` を指定
+2. イメージ名に `ghcr.io/haruka-aisaka/photo-organizer:0.3.0` を指定
 3. 取得後、下記「アプリケーションとして起動する」へ
 
 ## 方法 B: イメージファイルを取り込む
@@ -42,7 +42,8 @@ NAS がインターネットに接続できない場合。
 ### イメージを入手する
 
 [Releases](https://github.com/haruka-aisaka/photo-organizer/releases) から
-**`photo-organizer-<version>-docker.tar.gz`** をダウンロードする。
+**`photo-organizer-<version>-arm64-docker.tar.gz`**
+(x86 系 NAS なら `-amd64-`) をダウンロードする。
 
 > **重要**: ファイル名に `-docker` が付いたものを使うこと。
 >
@@ -79,7 +80,7 @@ CLI で作成したコンテナは Container Station の UI に表示される�
 ```yaml
 services:
   photo-organizer:
-    image: ghcr.io/haruka-aisaka/photo-organizer:0.2.0
+    image: ghcr.io/haruka-aisaka/photo-organizer:0.3.0
     container_name: photo-organizer
     restart: unless-stopped
     volumes:
@@ -114,10 +115,10 @@ INFO 起動 inbox="/data/_Inbox" archive="/data" unsorted="/data/_Unsorted" ...
 次に SMB で `CameraPhotos/_Inbox` に写真を 1 枚置く。
 
 ```
-INFO 整理完了 source="/data/_Inbox/DSCF0947.JPG" destination="/data/2026/2026-08/20260819_065654_DSCF0947.jpg"
+INFO 整理完了 source="/data/_Inbox/DSCF0947.JPG" destination="/data/Photo/2026/2026-08/20260819_065654_DSCF0947.jpg"
 ```
 
-最後に、**作られた `2026/2026-08/` の中のファイルを SMB から削除できるか**確認する。
+最後に、**作られた `Photo/2026/2026-08/` の中のファイルを SMB から削除できるか**確認する。
 できない場合は [operations.md の「パーミッション」](operations.md#パーミッション) を参照。
 
 ## QNAP 固有の注意点

@@ -6,9 +6,12 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   test:
-    name: 型チェックと E2E テスト
+    name: 静的検査と E2E テスト
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -18,24 +21,66 @@ jobs:
 
       - name: 型チェック
         run: |
-          docker run --rm \
-            -v "$PWD/src:/app/src:ro" \
-            --entrypoint deno photo-organizer:ci \
-            check src/main.ts
+          docker run --rm -v "$PWD/src:/app/src:ro" \
+            --entrypoint deno photo-organizer:ci check src/main.ts
 
       - name: フォーマット確認
         run: |
           docker run --rm \
-            -v "$PWD/src:/app/src:ro" \
-            -v "$PWD/test:/app/test:ro" \
-            --entrypoint deno photo-organizer:ci \
-            fmt --check src/ test/
+            -v "$PWD/src:/app/src:ro" -v "$PWD/test:/app/test:ro" \
+            --entrypoint deno photo-organizer:ci fmt --check src/ test/
 
-      - name: E2E テスト
+      - name: lint
         run: |
           docker run --rm \
+            -v "$PWD/src:/app/src:ro" -v "$PWD/test:/app/test:ro" \
+            --entrypoint deno photo-organizer:ci lint src/ test/
+
+      # テストは UTC から JST への変換を検証するため TZ を固定する。
+      # イメージの既定値 (UTC) に依存すると結果が変わる。
+      - name: E2E テスト
+        run: |
+          docker run --rm -e TZ=Asia/Tokyo \
             -v "$PWD/src:/app/src:ro" \
             -v "$PWD/test:/app/test:ro" \
             -v "$PWD/test/readonly:/readonly:ro" \
             --entrypoint deno photo-organizer:ci \
             test --allow-all test/e2e_test.ts
+
+  smoke:
+    name: 配布されるイメージのスモークテスト
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        platform: [linux/amd64, linux/arm64]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: 対象アーキテクチャでビルド
+        run: |
+          docker buildx build --platform ${{ matrix.platform }} \
+            --provenance=false --sbom=false \
+            -t photo-organizer:smoke --load .
+
+      # ソースをマウントで差し替えず、実 ENTRYPOINT と限定された権限で動かす。
+      # COPY 漏れや権限設定の誤りは、これでしか検出できない。
+      - name: 実 ENTRYPOINT で 1 枚整理できることを確認
+        run: |
+          set -euo pipefail
+          WORK="$GITHUB_WORKSPACE/.smoke"
+          mkdir -p "$WORK/_Inbox"
+          cp test/fixtures/tiny.jpg "$WORK/_Inbox/DSC00001.jpg"
+          docker run --rm -v "$WORK:/data" \
+            --entrypoint exiftool photo-organizer:smoke \
+            -q -overwrite_original \
+            -DateTimeOriginal="2026:08:19 06:56:54" /data/_Inbox/DSC00001.jpg
+
+          docker run --rm -v "$WORK:/data" \
+            -e TZ=Asia/Tokyo -e RUN_ONCE=1 -e STABLE_SECONDS=0 \
+            photo-organizer:smoke | tee /tmp/smoke.log
+
+          grep -q 'archived=1' /tmp/smoke.log
+          test -f "$WORK/Photo/2026/2026-08/20260819_065654_DSC00001.jpg"
+          echo "スモークテスト成功: ${{ matrix.platform }}"

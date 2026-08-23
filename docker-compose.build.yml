@@ -16,7 +16,10 @@ services:
       - /path/to/your/photos:/data
 
     environment:
+      # 必ず自分の地域を指定する。動画の日時の解釈に使う
       TZ: Asia/Tokyo
+      PHOTO_SUBDIR: Photo
+      MOVIE_SUBDIR: Movie
       STABLE_SECONDS: "5"
       BATCH_SIZE: "200"
       DUPLICATE_POLICY: quarantine
@@ -26,3 +29,9 @@ services:
 
     user: "0:0"
     mem_limit: 256m
+
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
