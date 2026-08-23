@@ -21,7 +21,7 @@ jobs:
     name: リリース前テスト
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: docker build -t photo-organizer:ci .
       - name: E2E テスト
         run: |
@@ -37,7 +37,7 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: バージョンを決定
         id: version

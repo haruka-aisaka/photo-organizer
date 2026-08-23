@@ -11,7 +11,7 @@ jobs:
     name: 型チェックと E2E テスト
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: イメージをビルド
         run: docker build -t photo-organizer:ci .
