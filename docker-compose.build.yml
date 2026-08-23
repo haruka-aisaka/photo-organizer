@@ -16,7 +16,7 @@ services:
       # ソースを置いた場所の実パスに合わせること
       context: /share/CACHEDEV1_DATA/Public/photo-organizer-src
       dockerfile: Dockerfile
-    image: photo-organizer:0.1.0
+    image: photo-organizer:0.1.1
     container_name: photo-organizer
     restart: unless-stopped
 
@@ -28,7 +28,7 @@ services:
       STABLE_SECONDS: "5"
       BATCH_SIZE: "200"
       DUPLICATE_POLICY: quarantine
-      DIR_MODE: "775"
+      DIR_MODE: "777"
       POLL_INTERVAL_MS: "60000"
       LOG_EACH: "1"
 

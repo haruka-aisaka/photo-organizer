@@ -227,7 +227,7 @@ find /share/CACHEDEV1_DATA/BulkData/CameraPhotos/_Unsorted -type f | head -50
 |---|---|
 | 1,200 件の一括処理 | 17 秒 |
 | ピークメモリ | 約 39MiB (上限 192MB で OOM なし) |
-| E2E テスト | 28 件すべてパス |
+| E2E テスト | 30 件すべてパス |
 
 TS-216G の Cortex-A55 は Pi 4 の Cortex-A72 より遅いため、
 18,000 件規模の移行は 10〜20 分程度を見込む。

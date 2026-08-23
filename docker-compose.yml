@@ -7,7 +7,7 @@
 # の両方から見える。まず実パスで試し、通らなければシンボリックリンク側を使う。
 services:
   photo-organizer:
-    image: photo-organizer:0.1.0
+    image: photo-organizer:0.1.1
     container_name: photo-organizer
     restart: unless-stopped
 
@@ -27,12 +27,12 @@ services:
       # delete     = 内容が完全一致した重複のみ削除
       DUPLICATE_POLICY: quarantine
       # 本ツールが作るフォルダのパーミッション。
-      # user が root のままだと、作られたフォルダは root 所有になる。
-      # Samba のログインユーザーは root のグループに属さないため、
-      # 775 では「その他」の書き込みが無く、フォルダ内のファイルを
-      # 削除・追加できないことがある。デプロイ後に Samba から実際に
-      # 削除できるか確認し、できなければ 777 にするか user を実 UID に合わせる。
-      DIR_MODE: "775"
+      # user が root のままだと作られたフォルダは root 所有になり、
+      # Samba のログインユーザーは root のグループに属さないため
+      # 775 では「その他」に書き込み権が無く _Inbox に投入できない。
+      # 共有フォルダ自体が QTS の権限で保護されているため 777 で運用する。
+      # user を共有フォルダの実 UID:GID に合わせるなら 775 に戻してよい。
+      DIR_MODE: "777"
       # inotify を取りこぼした場合の保険となる走査間隔。
       POLL_INTERVAL_MS: "60000"
       LOG_EACH: "1"

@@ -23,8 +23,25 @@ export interface PassResult {
 }
 
 export async function ensureDirs(cfg: Config): Promise<void> {
-  for (const dir of [cfg.archive, cfg.inbox, cfg.unsorted]) {
+  // 整理先のルートは利用者が用意した共有フォルダなので、
+  // 存在を保証するだけでパーミッションには触れない。
+  await ensureDirWithMode(cfg.archive, cfg.dirMode);
+
+  // _Inbox と _Unsorted は本ツールが管理するフォルダなので、
+  // 既に存在していてもパーミッションを揃える。
+  // これをしないと、一度 root 所有 755/775 で作られた _Inbox に
+  // Samba から書き込めないまま復旧できなくなる。
+  for (const dir of [cfg.inbox, cfg.unsorted]) {
     await ensureDirWithMode(dir, cfg.dirMode);
+    try {
+      await Deno.chmod(dir, cfg.dirMode);
+    } catch (e) {
+      log.warn("フォルダのパーミッションを設定できなかった", {
+        dir,
+        mode: cfg.dirMode.toString(8),
+        error: String(e),
+      });
+    }
   }
 }
 

@@ -5,7 +5,7 @@
  */
 import { assert, assertEquals, assertStringIncludes } from "jsr:@std/assert@^1";
 import { join } from "jsr:@std/path@^1";
-import { runPass } from "../src/run.ts";
+import { ensureDirs, runPass } from "../src/run.ts";
 import { StabilityTracker } from "../src/scan.ts";
 import { targetRelPath, splitName } from "../src/organize.ts";
 import { parseExifDate } from "../src/exif.ts";
@@ -344,4 +344,36 @@ Deno.test("エッジ: 新規作成したフォルダはグループ書き込み�
     const info = await Deno.stat(join(ws.archive, dir));
     assertEquals((info.mode! & 0o777).toString(8), "775", `${dir} のパーミッション`);
   }
+});
+
+Deno.test("異常系: 既存の _Inbox が書き込めない権限でも起動時に修復される", async () => {
+  const ws = await makeWorkspace({ dirMode: 0o777 });
+  // 過去に 755 で作られてしまった状態を再現する
+  await Deno.chmod(ws.inbox, 0o755);
+  assertEquals((await Deno.stat(ws.inbox)).mode! & 0o777, 0o755);
+
+  await ensureDirs(ws.cfg);
+
+  assertEquals(
+    ((await Deno.stat(ws.inbox)).mode! & 0o777).toString(8),
+    "777",
+    "_Inbox のパーミッションが修復されるべき",
+  );
+  assertEquals(
+    ((await Deno.stat(ws.unsorted)).mode! & 0o777).toString(8),
+    "777",
+    "_Unsorted のパーミッションが修復されるべき",
+  );
+});
+
+Deno.test("異常系: 整理先ルートのパーミッションは変更しない", async () => {
+  const ws = await makeWorkspace({ dirMode: 0o777 });
+  // 利用者が用意した共有フォルダを模して、意図的に厳しめに設定する
+  await Deno.chmod(ws.archive, 0o750);
+  await ensureDirs(ws.cfg);
+  assertEquals(
+    ((await Deno.stat(ws.archive)).mode! & 0o777).toString(8),
+    "750",
+    "共有フォルダのパーミッションを勝手に変えてはならない",
+  );
 });
