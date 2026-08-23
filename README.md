@@ -48,7 +48,7 @@ docker run -d \
   -v /path/to/your/photos:/data \
   -e TZ=Asia/Tokyo \
   --memory 256m \
-  ghcr.io/haruka-aisaka/photo-organizer:0.3.0
+  ghcr.io/haruka-aisaka/photo-organizer:0.3.1
 ```
 
 `/path/to/your/photos/_Inbox` にファイルを置くと自動的に整理される。

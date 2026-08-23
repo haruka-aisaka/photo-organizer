@@ -887,3 +887,17 @@ Deno.test("エッジ: 2 巡連続で空なら空フォルダを削除する", as
   await runPass(ws.cfg, state); // 2 巡目: ここで削除される
   assertEquals(listDirs(ws.inbox), [], "2 巡目で削除されるべき");
 });
+
+Deno.test("エッジ: 1 回で終了するモードでは空フォルダを同じ実行内で掃除する", async () => {
+  // RUN_ONCE は毎回新しいプロセスなので、「2 巡連続で空」の記録が
+  // 引き継がれない。掃除を 2 度呼んで仕上げる必要がある。
+  const ws = await makeWorkspace();
+  const state = new RunState();
+  await Deno.mkdir(join(ws.inbox, "DCIM/100MSDCF"), { recursive: true });
+  await makeJpeg(ws.inbox, "A.JPG", "2026:08:22 10:00:00");
+
+  await runPass(ws.cfg, state);
+  // main.ts の runOnce 経路と同じことをする
+  await state.reaper.sweep(ws.cfg.inbox);
+  assertEquals(listDirs(ws.inbox), [], "1 回の実行で掃除されるべき");
+});

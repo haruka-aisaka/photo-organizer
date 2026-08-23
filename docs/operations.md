@@ -133,7 +133,7 @@ docker compose logs -f
 ### docker run
 
 ```bash
-docker pull ghcr.io/haruka-aisaka/photo-organizer:0.3.0
+docker pull ghcr.io/haruka-aisaka/photo-organizer:0.3.1
 docker rm -f photo-organizer
 # 起動時と同じコマンドで作り直す (タグだけ新しくする)
 ```
@@ -224,7 +224,7 @@ docker run --rm \
   -v /path/to/existing/library:/data/_Inbox:ro \
   -e TZ=Asia/Tokyo \
   -e RUN_ONCE=1 -e DRY_RUN=1 -e STABLE_SECONDS=0 \
-  ghcr.io/haruka-aisaka/photo-organizer:0.3.0
+  ghcr.io/haruka-aisaka/photo-organizer:0.3.1
 ```
 
 > **既存ライブラリは `/data/_Inbox` にマウントすること。**

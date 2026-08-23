@@ -56,6 +56,14 @@ async function main(): Promise<void> {
   // 1 回だけ走らせるモード。移行作業と E2E テストで使う。
   if (cfg.runOnce) {
     const { totals } = await runPass(cfg, state);
+    // 空フォルダの削除は「2 巡連続で空」を条件にしている。
+    // 1 回で終了するモードでは 2 巡目が来ないため、ここで掃除を仕上げる。
+    // このモードは一括処理が目的で、処理直後に終了するため、
+    // コピー中のフォルダを消してしまう懸念は常駐時より小さい。
+    if (!cfg.dryRun) {
+      const removed = await state.reaper.sweep(cfg.inbox);
+      if (removed > 0) log.info("空フォルダを削除", { count: removed });
+    }
     Deno.exit(totals.error + totals.conflict > 0 ? 1 : 0);
   }
 
