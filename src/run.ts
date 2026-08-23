@@ -15,6 +15,20 @@ export const zeroTotals = (): Totals => ({
   error: 0,
 });
 
+/** 「転送完了を待機中」の出力抑制。件数が変わったときか、30 秒経過時のみ出す。 */
+let lastPendingCount = -1;
+let lastPendingLoggedAt = 0;
+
+function shouldLogPending(pending: number): boolean {
+  const now = Date.now();
+  if (pending !== lastPendingCount || now - lastPendingLoggedAt >= 30_000) {
+    lastPendingCount = pending;
+    lastPendingLoggedAt = now;
+    return true;
+  }
+  return false;
+}
+
 export interface PassResult {
   totals: Totals;
   /** まだ転送中と判断して見送ったファイル数。 */
@@ -54,7 +68,10 @@ export async function runPass(
   const totals = zeroTotals();
   const actions: Action[] = [];
   if (ready.length === 0) {
-    if (pending > 0) log.info("転送完了を待機中", { pending, ignored });
+    // 大量投入中は inotify が高頻度で発火するため、同じ内容を連呼しない
+    if (pending > 0 && shouldLogPending(pending)) {
+      log.info("転送完了を待機中", { pending, ignored });
+    }
     return { totals, pending, actions };
   }
 

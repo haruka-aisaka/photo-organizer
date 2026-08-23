@@ -7,7 +7,7 @@ import { assert, assertEquals, assertStringIncludes } from "jsr:@std/assert@^1";
 import { join } from "jsr:@std/path@^1";
 import { ensureDirs, runPass } from "../src/run.ts";
 import { StabilityTracker } from "../src/scan.ts";
-import { targetRelPath, splitName } from "../src/organize.ts";
+import { splitName, stripLeadingStamps, targetRelPath } from "../src/organize.ts";
 import { parseExifDate } from "../src/exif.ts";
 import {
   listDirs,
@@ -376,4 +376,78 @@ Deno.test("異常系: 整理先ルートのパーミッションは変更しな�
     "750",
     "共有フォルダのパーミッションを勝手に変えてはならない",
   );
+});
+
+// ------------------------------------------- 日時プレフィックスの重複除去
+
+Deno.test("命名規則: 先頭の日時プレフィックスを剥がす", () => {
+  // Google Photos / みてね の書き出し形式
+  assertEquals(stripLeadingStamps("20230613_101924_32028FD5"), "32028FD5");
+  // 整理済みを再投入して二重・三重になったもの
+  assertEquals(
+    stripLeadingStamps("20230706_090734_20230706_000734_791EDE41"),
+    "791EDE41",
+  );
+  assertEquals(
+    stripLeadingStamps("20230706_090734_20230706_090734_20230706_000734_791EDE41"),
+    "791EDE41",
+  );
+  // カメラの連番はそのまま
+  assertEquals(stripLeadingStamps("DSC01234"), "DSC01234");
+});
+
+Deno.test("命名規則: 日付として不正な数字列は剥がさない", () => {
+  assertEquals(stripLeadingStamps("99999999_999999_x"), "99999999_999999_x");
+  assertEquals(stripLeadingStamps("20231345_101924_x"), "20231345_101924_x"); // 13月45日
+  assertEquals(stripLeadingStamps("20230613_256199_x"), "20230613_256199_x"); // 25時61分99秒
+  assertEquals(stripLeadingStamps("12345678_abcdef_x"), "12345678_abcdef_x");
+});
+
+Deno.test("命名規則: 剥がすと中身が無くなる場合は剥がさない", () => {
+  assertEquals(stripLeadingStamps("20230613_101924"), "20230613_101924");
+});
+
+Deno.test("正常系: 書き出し形式のファイル名でも日時が二重にならない", async () => {
+  const ws = await makeWorkspace();
+  // EXIF は JST、ファイル名に埋まっているのは UTC という実際の状況を再現する
+  await makeJpeg(ws.inbox, "20230613_101924_32028FD5.jpg", "2023:06:13 19:19:15");
+  const { totals } = await pass(ws.cfg);
+  assertEquals(totals.archived, 1);
+  assertEquals(await listFiles(ws.archive), [
+    "2023/2023-06/20230613_191915_32028FD5.jpg",
+  ]);
+});
+
+Deno.test("エッジ: 整理済みのファイルを再投入しても重複として検知される", async () => {
+  const ws = await makeWorkspace();
+  await makeJpeg(ws.inbox, "20230706_000734_791EDE41.jpg", "2023:07:06 09:07:34");
+  const first = await pass(ws.cfg);
+  assertEquals(first.totals.archived, 1);
+  const archived = join(ws.archive, "2023/2023-07/20230706_090734_791EDE41.jpg");
+  await Deno.stat(archived); // 想定した名前で存在すること
+
+  // 整理済みのファイルをそのまま _Inbox に戻す
+  await Deno.copyFile(archived, join(ws.inbox, "20230706_090734_791EDE41.jpg"));
+  const second = await pass(ws.cfg);
+  assertEquals(second.totals.archived, 0, "名前が伸びて新規追加されてはならない");
+  assertEquals(second.totals.duplicate, 1);
+  assertEquals(
+    await listFiles(join(ws.archive, "2023/2023-07")),
+    ["20230706_090734_791EDE41.jpg"],
+  );
+});
+
+Deno.test("エッジ: 二重名で整理済みのファイルは正規名に収束する", async () => {
+  const ws = await makeWorkspace();
+  // 修正前の実装が作ってしまった二重名のファイルを再投入する状況
+  await makeJpeg(
+    ws.inbox,
+    "20230706_090734_20230706_000734_791EDE41.jpg",
+    "2023:07:06 09:07:34",
+  );
+  const { totals } = await pass(ws.cfg);
+  assertEquals(totals.archived, 1);
+  assertEquals(await listFiles(ws.archive), [
+    "2023/2023-07/20230706_090734_791EDE41.jpg",
+  ]);
 });

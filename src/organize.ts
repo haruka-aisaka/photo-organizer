@@ -28,6 +28,33 @@ export function splitName(name: string): { base: string; ext: string } {
 }
 
 /**
+ * 先頭に付いた `YYYYMMDD_HHMMSS_` を、無くなるまで取り除く。
+ *
+ * Google Photos や「みてね」からの書き出しは既に `日時_ハッシュ` という
+ * 名前になっているため、そのまま日時を足すと二重になる。
+ * さらに、整理済みのファイルを再投入すると名前が伸び続け、
+ * 移動先が変わってしまうため重複として検知できなくなる。
+ * 繰り返し剥がすことで、何度投入しても同じ名前に収束させる。
+ *
+ * 日付として妥当な値だけを対象にし、単なる数字の羅列は剥がさない。
+ * 剥がした結果が空になる場合は剥がさない。
+ */
+const LEADING_STAMP =
+  /^\d{4}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])_(?:[01]\d|2[0-3])[0-5]\d[0-5]\d_(.+)$/;
+
+export function stripLeadingStamps(base: string): string {
+  let out = base;
+  for (let i = 0; i < 100; i++) {
+    const m = out.match(LEADING_STAMP);
+    if (!m) break;
+    const rest = m[1];
+    if (rest.trim() === "") break; // 剥がすと中身が無くなるなら残す
+    out = rest;
+  }
+  return out;
+}
+
+/**
  * 整理後の相対パスを組み立てる。
  * `年/年-月/撮影日時_元のファイル名.拡張子`
  *
@@ -37,9 +64,10 @@ export function splitName(name: string): { base: string; ext: string } {
  */
 export function targetRelPath(ts: Timestamp, originalName: string): string {
   const { base, ext } = splitName(originalName);
+  const cleaned = stripLeadingStamps(base);
   const stamp = `${ts.year}${pad(ts.month)}${pad(ts.day)}_` +
     `${pad(ts.hour)}${pad(ts.minute)}${pad(ts.second)}`;
-  const name = ext ? `${stamp}_${base}.${ext}` : `${stamp}_${base}`;
+  const name = ext ? `${stamp}_${cleaned}.${ext}` : `${stamp}_${cleaned}`;
   return join(String(ts.year), `${ts.year}-${pad(ts.month)}`, name);
 }
 

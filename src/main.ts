@@ -76,9 +76,20 @@ async function main(): Promise<void> {
     }
   })();
 
+  // inotify は 1 ファイルごとに発火するため、大量投入時は巡回が連発する。
+  // 巡回の最小間隔を設けて無駄な走査を抑える。
+  const MIN_PASS_INTERVAL_MS = 1_000;
+  let lastPassAt = 0;
+
   // 起動直後に必ず 1 巡する。停止中に投入されたファイルを回収するため。
   while (!stopping) {
     try {
+      const since = Date.now() - lastPassAt;
+      if (since < MIN_PASS_INTERVAL_MS) {
+        await new Promise((r) => setTimeout(r, MIN_PASS_INTERVAL_MS - since));
+        if (stopping) break;
+      }
+      lastPassAt = Date.now();
       const { pending } = await runPass(cfg, tracker);
       // 転送待ちがあるなら次の判定時刻まで、なければ保険の間隔まで待つ
       const delay = pending > 0

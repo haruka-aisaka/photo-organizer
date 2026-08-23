@@ -7,7 +7,7 @@
 # の両方から見える。まず実パスで試し、通らなければシンボリックリンク側を使う。
 services:
   photo-organizer:
-    image: photo-organizer:0.1.1
+    image: photo-organizer:0.1.2
     container_name: photo-organizer
     restart: unless-stopped
 

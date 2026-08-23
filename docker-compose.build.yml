@@ -16,7 +16,7 @@ services:
       # ソースを置いた場所の実パスに合わせること
       context: /share/CACHEDEV1_DATA/Public/photo-organizer-src
       dockerfile: Dockerfile
-    image: photo-organizer:0.1.1
+    image: photo-organizer:0.1.2
     container_name: photo-organizer
     restart: unless-stopped
 
