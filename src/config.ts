@@ -23,7 +23,15 @@ export interface Config {
   pollIntervalMs: number;
   /** 整理できたファイルを 1 件ずつログに出す。大量移行時は false にする。 */
   logEach: boolean;
-  /** 本ツールが新規作成するフォルダのパーミッション (8 進数)。 */
+  /**
+   * 本ツールが新規作成するフォルダのパーミッション (8 進数)。
+   *
+   * 既定を 777 にしているのは、コンテナを root で動かしつつ
+   * 別のユーザーが SMB や NFS 経由で `_Inbox` に投入する構成が主用途のため。
+   * 775 だと root のグループに属さない利用者に書き込み権が無く、
+   * 投入そのものができない。
+   * コンテナの実行ユーザーを対象ディレクトリの所有者に合わせるなら 775 でよい。
+   */
   dirMode: number;
 }
 
@@ -64,6 +72,6 @@ export function loadConfig(): Config {
     runOnce: bool("RUN_ONCE", false),
     pollIntervalMs: num("POLL_INTERVAL_MS", 60_000),
     logEach: bool("LOG_EACH", true),
-    dirMode: parseInt(str("DIR_MODE", "775"), 8),
+    dirMode: parseInt(str("DIR_MODE", "777"), 8),
   };
 }

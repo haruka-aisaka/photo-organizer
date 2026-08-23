@@ -24,9 +24,8 @@ docker run -d \
   --restart unless-stopped \
   -v /path/to/your/photos:/data \
   -e TZ=Asia/Tokyo \
-  -e DIR_MODE=777 \
   --memory 256m \
-  ghcr.io/haruka-aisaka/photo-organizer:0.1.2
+  ghcr.io/haruka-aisaka/photo-organizer:0.1.3
 ```
 
 ### Docker Compose

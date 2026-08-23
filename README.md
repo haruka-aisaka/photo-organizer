@@ -44,7 +44,7 @@ docker run -d \
   --restart unless-stopped \
   -v /path/to/your/photos:/data \
   -e TZ=Asia/Tokyo \
-  ghcr.io/haruka-aisaka/photo-organizer:0.1.2
+  ghcr.io/haruka-aisaka/photo-organizer:0.1.3
 ```
 
 `/path/to/your/photos/_Inbox` にファイルを置くと自動的に整理される。
@@ -89,11 +89,26 @@ compose を使う場合は [`docker-compose.yml`](docker-compose.yml) の `volum
 | `STABLE_SECONDS` | `5` | 転送完了と判定するまでの無変化時間。一括移行時は `0` |
 | `BATCH_SIZE` | `200` | exiftool 1 回あたりの処理件数 |
 | `DUPLICATE_POLICY` | `quarantine` | `quarantine` = 退避 / `delete` = 削除 |
-| `DIR_MODE` | `775` | 新規作成するディレクトリのパーミッション (8 進数) |
+| `DIR_MODE` | `777` | 新規作成するディレクトリのパーミッション (8 進数)。下記参照 |
 | `DRY_RUN` | `false` | 移動せず予定のみ出力 |
 | `RUN_ONCE` | `false` | 1 巡して終了。一括移行やテストで使う |
 | `POLL_INTERVAL_MS` | `60000` | 変更通知の取りこぼしに備えた走査間隔 |
 | `LOG_EACH` | `true` | 1 件ずつログに出す。大量移行時は `0` を推奨 |
+
+### `DIR_MODE` について
+
+既定を `777` にしているのは、**コンテナを root で動かしつつ、別のユーザーが
+SMB や NFS 経由で `_Inbox` に投入する**構成が主用途のため。
+`775` だと root のグループに属さない利用者に書き込み権が無く、投入できない。
+
+なお**ファイル自体の所有者とパーミッションは保持される**。
+コピーではなく rename で移動するため、投入したユーザーの所有のまま整理される。
+`DIR_MODE` が効くのは本ツールが新規作成するディレクトリだけ。
+
+対象ディレクトリが共有フォルダの権限などで保護されている前提なら、
+その内側を `777` にする実害はない。
+厳密にしたい場合は、コンテナの実行ユーザーを対象ディレクトリの所有者に合わせて
+`775` に戻す ([docs/operations.md](docs/operations.md#パーミッション) 参照)。
 
 ## ドキュメント
 

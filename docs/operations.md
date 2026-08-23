@@ -83,9 +83,10 @@ SMB や NFS のログインユーザーは root のグループに属さない�
 
 ### 対処
 
-**方法 1: `DIR_MODE=777` にする (簡単)**
+**方法 1: `DIR_MODE=777` にする (簡単・これが既定値)**
 
 共有フォルダ自体がアクセス制御されているなら、その内側で 777 にする実害はない。
+既定値なので、明示的に 775 を指定していなければ既にこの状態になっている。
 
 **方法 2: コンテナの実行ユーザーを合わせる (厳密)**
 
@@ -121,7 +122,7 @@ docker run --rm \
   -e TZ=Asia/Tokyo \
   -e RUN_ONCE=1 -e DRY_RUN=1 -e STABLE_SECONDS=0 \
   -e INBOX_DIR=/source \
-  ghcr.io/haruka-aisaka/photo-organizer:0.1.2
+  ghcr.io/haruka-aisaka/photo-organizer:0.1.3
 ```
 
 末尾の `整理を終了 archived=... conflict=... error=...` を確認する。

@@ -5,6 +5,7 @@
  */
 import { assert, assertEquals, assertStringIncludes } from "jsr:@std/assert@^1";
 import { join } from "jsr:@std/path@^1";
+import { loadConfig } from "../src/config.ts";
 import { ensureDirs, runPass } from "../src/run.ts";
 import { StabilityTracker } from "../src/scan.ts";
 import {
@@ -527,4 +528,37 @@ Deno.test("エッジ: 二重名で整理済みのファイルは正規名に収�
   assertEquals(await listFiles(ws.archive), [
     "2023/2023-07/20230706_090734_791EDE41.jpg",
   ]);
+});
+
+// ------------------------------------------------------------------ 設定
+
+Deno.test("設定: 既定値が主用途で破綻しないこと", () => {
+  const keys = [
+    "ARCHIVE_DIR",
+    "INBOX_DIR",
+    "UNSORTED_DIR",
+    "DIR_MODE",
+    "STABLE_SECONDS",
+    "DUPLICATE_POLICY",
+  ];
+  const saved = new Map(keys.map((k) => [k, Deno.env.get(k)]));
+  try {
+    for (const k of keys) Deno.env.delete(k);
+    const cfg = loadConfig();
+
+    // コンテナを root で動かし、別ユーザーが SMB 等で投入する構成が主用途。
+    // 775 だと投入できないため既定は 777 でなければならない。
+    assertEquals(cfg.dirMode.toString(8), "777");
+
+    assertEquals(cfg.archive, "/data");
+    assertEquals(cfg.inbox, "/data/_Inbox");
+    assertEquals(cfg.unsorted, "/data/_Unsorted");
+    // 既定で削除する経路を持たないこと
+    assertEquals(cfg.duplicatePolicy, "quarantine");
+  } finally {
+    for (const [k, v] of saved) {
+      if (v === undefined) Deno.env.delete(k);
+      else Deno.env.set(k, v);
+    }
+  }
 });
