@@ -51,36 +51,49 @@ docker run --rm \
   test --allow-all test/e2e_test.ts
 ```
 
-### 2. イメージを tar に固めて NAS へ転送
+### 2. イメージを tar に固める
 
 ```bash
 docker save photo-organizer:0.1.0 | gzip > photo-organizer-0.1.0.tar.gz
-scp photo-organizer-0.1.0.tar.gz <NASのユーザー>@nas01.local:/share/Public/
 ```
 
-### 3. NAS 側で読み込み
+約 85MB。これを NAS から見える場所 (例: `Public` 共有) に置く。
 
-Container Station がインストールされている前提。SSH でログインして実行する。
+### 3. Container Station に取り込む (SSH 不要)
 
-```bash
-# Container Station の docker CLI のパスは環境により異なる
-docker load -i /share/Public/photo-organizer-0.1.0.tar.gz
-docker images | grep photo-organizer
+CLI (`docker load` + `docker run`) でも動作はするが、その方法で作成した
+コンテナは Container Station の UI で **自動起動を有効にできない場合がある**。
+NAS 再起動後の自動復帰が必要なので、**UI から登録する**。
+
+1. Container Station → **Images** → **Import**
+2. ソースに tar.gz を指定する。Samba で共有をマウントしていれば
+   ブラウザのファイル選択からネットワーク上のファイルを直接指定できる
+3. 取り込み後、Images 一覧に `photo-organizer:0.1.0` が現れることを確認する
+
+### 4. アプリケーションとして起動する
+
+1. Container Station → **Applications** → **Create**
+2. 名前を `photo-organizer` とする
+3. `docker-compose.yml` の内容を貼り付ける
+4. **Validate** で構文を確認する
+5. **Create**
+
+Application はローカルに取り込んだイメージをそのまま使うため、
+レジストリへのアクセスは発生しない。
+Container Station がライフサイクルを管理するので、
+`restart: unless-stopped` により NAS 再起動後も自動復帰する。
+
+### 5. 起動確認
+
+Applications → photo-organizer → ログに以下が出ていること。
+
+```
+INFO 起動 inbox="/data/_Inbox" archive="/data" ...
 ```
 
-### 4. 起動
-
-`docker-compose.yml` の `volumes` と `user` を NAS の実態に合わせてから、
-Container Station の「アプリケーション」に貼り付けて作成する。
-
-確認すべき値:
-
-```bash
-# 共有フォルダの実パス
-ls -d /share/CACHEDEV1_DATA/BulkData
-# フォルダの所有者 (user: に指定する値)
-stat -c '%u:%g' /share/CACHEDEV1_DATA/BulkData
-```
+`_Inbox` に写真を 1 枚置いて、`年/年-月/` に移動することを確認する。
+あわせて **Samba からそのフォルダ内のファイルを削除できるか**を確認する
+(できない場合は `DIR_MODE` か `user` の調整が必要)。
 
 ## 過去写真の移行
 
