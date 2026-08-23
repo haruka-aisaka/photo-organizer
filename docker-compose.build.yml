@@ -1,0 +1,36 @@
+# 【代替案】イメージの取り込みが失敗する場合に使う。
+#
+# Container Station の Images → Import を経由せず、NAS 上で直接ビルドする。
+# イメージの受け渡しが発生しないため、アーカイブ形式の問題を完全に回避できる。
+#
+# 前提:
+#   1. ソース一式を NAS の共有フォルダに置く (数十 KB)
+#   2. NAS がインターネットに接続できること
+#      (ベースイメージの取得と apt / jsr の解決に必要)
+#   3. ビルドに数分かかる (Cortex-A55 のため)
+#
+# Applications → Create に貼り付けて使う。
+services:
+  photo-organizer:
+    build:
+      # ソースを置いた場所の実パスに合わせること
+      context: /share/CACHEDEV1_DATA/Public/photo-organizer-src
+      dockerfile: Dockerfile
+    image: photo-organizer:0.1.0
+    container_name: photo-organizer
+    restart: unless-stopped
+
+    volumes:
+      - /share/CACHEDEV1_DATA/BulkData/CameraPhotos:/data
+
+    environment:
+      TZ: Asia/Tokyo
+      STABLE_SECONDS: "5"
+      BATCH_SIZE: "200"
+      DUPLICATE_POLICY: quarantine
+      DIR_MODE: "775"
+      POLL_INTERVAL_MS: "60000"
+      LOG_EACH: "1"
+
+    user: "0:0"
+    mem_limit: 256m

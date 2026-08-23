@@ -132,6 +132,43 @@ INFO 起動 inbox="/data/_Inbox" archive="/data" ...
 あわせて **Samba からそのフォルダ内のファイルを削除できるか**を確認する
 (できない場合は `DIR_MODE` か `user` の調整が必要)。
 
+## イメージの取り込みが失敗する場合
+
+Container Station の Import で `Invalid File Format` が出るときの切り分け。
+
+### 1. UI のセクションを確認する
+
+Container Station には **Containers** と **Images** の両方に Import があり、
+**Containers 側にイメージの tar を渡すと `Invalid File Format` になる**。
+左メニューの **Images** に入ってから Import すること。
+このエラーメッセージは原因を示さないので紛らわしい。
+
+### 2. アーカイブ形式を確認する
+
+「2. イメージを tar に固める」の通り、レガシー docker-archive 形式に
+変換してあるか確認する。
+
+```bash
+tar tzf <ファイル> | grep -qx oci-layout && echo "NG: OCI 形式" || echo "OK"
+```
+
+### 3. NAS 上で直接ビルドする (最終手段)
+
+イメージの受け渡し自体をやめれば形式の問題は起きない。
+`docker-compose.build.yml` を使う。
+
+```bash
+# ソース一式 (約 80KB) を共有に置く
+rsync -a --exclude=.git --exclude=test --exclude='*.tar*' \
+  ~/photo-organizer/ /mnt/nas/Public/photo-organizer-src/
+```
+
+Applications → Create に `docker-compose.build.yml` を貼り付ける。
+`context` のパスを実パスに合わせること。
+
+NAS がインターネットに接続できる必要があり、Cortex-A55 では数分かかる。
+ビルドが通れば以降は通常の運用と同じ。
+
 ## 過去写真の移行
 
 Lightroom のローカル保存フォルダから、同じ規則で `CameraPhotos` へ統合する。
