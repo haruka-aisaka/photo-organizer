@@ -13,7 +13,7 @@ import {
   stripLeadingStamps,
   targetRelPath,
 } from "../src/organize.ts";
-import { parseExifDate } from "../src/exif.ts";
+import { EXIFTOOL_ARGS, parseExifDate } from "../src/exif.ts";
 import {
   listDirs,
   listFiles,
@@ -561,4 +561,38 @@ Deno.test("設定: 既定値が主用途で破綻しないこと", () => {
       else Deno.env.set(k, v);
     }
   }
+});
+
+// -------------------------------------------------- exiftool の引数
+
+Deno.test("exiftool 引数: -fast2 を使わないこと", () => {
+  // -fast2 は moov アトムが mdat の後ろにある MP4 / MOV の日時を取り逃す。
+  // 実機の動画 14 本のうち 6 本が読めなくなり、速度上の利点も測定できなかった。
+  // 高速化のつもりで再導入すると、動画が静かに _no_date へ落ちる。
+  assert(
+    !EXIFTOOL_ARGS.includes("-fast2"),
+    "-fast2 は動画の日時を取り逃すため使ってはならない",
+  );
+  assert(!EXIFTOOL_ARGS.includes("-fast"), "-fast も同様の理由で使わない");
+});
+
+Deno.test("exiftool 引数: 日時の変換と文字コードの指定が揃っていること", () => {
+  const joined = EXIFTOOL_ARGS.join(" ");
+  // 動画の日時は仕様上 UTC。変換しないと深夜の動画が前日に入る
+  assertStringIncludes(joined, "QuickTimeUTC=1");
+  // 日本語・絵文字を含むファイル名を扱う
+  assertStringIncludes(joined, "filename=utf8");
+  // 対象ファイルは stdin 経由で渡す
+  assertStringIncludes(joined, "-@");
+});
+
+Deno.test("正常系: moov が末尾にある動画でも日時を読める", async () => {
+  const ws = await makeWorkspace();
+  await makeMp4(ws.inbox, "MOV_END.MP4", "2026:07:31 16:00:00", "moovEnd");
+  const { totals } = await pass(ws.cfg);
+  assertEquals(totals.archived, 1);
+  // UTC 2026-07-31 16:00 は JST 2026-08-01 01:00
+  assertEquals(await listFiles(ws.archive), [
+    "2026/2026-08/20260801_010000_MOV_END.mp4",
+  ]);
 });

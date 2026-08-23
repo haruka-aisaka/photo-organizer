@@ -118,19 +118,26 @@ stat -c '%u:%g' /path/to/your/photos
 ```bash
 docker run --rm \
   -v /path/to/your/photos:/data \
-  -v /path/to/existing/library:/source \
+  -v /path/to/existing/library:/data/_Inbox:ro \
   -e TZ=Asia/Tokyo \
   -e RUN_ONCE=1 -e DRY_RUN=1 -e STABLE_SECONDS=0 \
-  -e INBOX_DIR=/source \
-  ghcr.io/haruka-aisaka/photo-organizer:0.1.3
+  ghcr.io/haruka-aisaka/photo-organizer:0.1.4
 ```
+
+> **既存ライブラリは `/data/_Inbox` にマウントすること。**
+> コンテナは権限を最小化するため `/data` 配下しか読み書きできない。
+> `/source` のような別の場所にマウントして `INBOX_DIR` で指すと
+> `Requires read access` で失敗する。
+>
+> dry-run 中は書き込まないので `:ro` を付けておくと安全。
+> 実行時は `:ro` を外す (移動するため書き込み権が必要)。
 
 末尾の `整理を終了 archived=... conflict=... error=...` を確認する。
 `conflict` と `error` が 0 であること、`archived` が想定枚数と一致することを見る。
 
 ### 実行
 
-`DRY_RUN=1` を外して同じコマンドを実行する。
+`DRY_RUN=1` と `:ro` を外して同じコマンドを実行する。
 移動元と移動先が同一ファイルシステムなら、実体のコピーは発生せず高速に終わる。
 
 常駐コンテナが既に動いている場合は、**単に `_Inbox` へ移動するだけでもよい**。

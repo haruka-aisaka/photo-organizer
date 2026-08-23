@@ -3,6 +3,8 @@ import type { Config } from "../src/config.ts";
 
 export const FIXTURE_JPEG = "/app/test/fixtures/tiny.jpg";
 export const FIXTURE_MP4 = "/app/test/fixtures/tiny.mp4";
+/** moov アトムが mdat の後ろにある MP4。-fast2 の退行検知に使う。 */
+export const FIXTURE_MP4_MOOV_END = "/app/test/fixtures/tiny_moov_end.mp4";
 
 export interface Workspace {
   root: string;
@@ -87,10 +89,15 @@ export async function makeMp4(
   dir: string,
   name: string,
   utcDate: string,
+  /** moov アトムが mdat の後ろにあるフィクスチャを使う。 */
+  variant: "moovFront" | "moovEnd" = "moovFront",
 ): Promise<string> {
   await Deno.mkdir(dir, { recursive: true });
   const path = join(dir, name);
-  await Deno.copyFile(FIXTURE_MP4, path);
+  await Deno.copyFile(
+    variant === "moovEnd" ? FIXTURE_MP4_MOOV_END : FIXTURE_MP4,
+    path,
+  );
   await exiftool([
     "-overwrite_original",
     "-api",

@@ -50,29 +50,40 @@ const DATE_TAGS = [
  * ファイルごとに exiftool を起動すると Perl の起動コストが支配的になるため、
  * 大量移行を現実的な時間で終わらせるにはバッチ化が必須である。
  */
+/**
+ * exiftool に渡す固定の引数。
+ *
+ * **`-fast2` を付けてはならない。**
+ *
+ * `-fast2` は「メタデータ以降を読まない」最適化だが、MP4 / MOV で
+ * `moov` アトムが `mdat` の後ろにあるファイルの日時を取り逃す。
+ * 実機の動画 14 本で検証したところ 6 本 (ドローン、スマホの一部、
+ * 写真共有サービスからの書き出し) が日時を読めず `_no_date` に落ちた。
+ * 一方で速度上の利点は測定できなかった
+ * (動画 1.3GB、20MB の静止画 30 枚のいずれでも有意差なし)。
+ * 失うものが大きく得るものが無いため使わない。
+ */
+export const EXIFTOOL_ARGS: readonly string[] = [
+  "-json",
+  "-q", // 「N image files read」等の進捗表示を抑制する (警告・エラーは残る)
+  "-charset",
+  "filename=utf8",
+  "-api",
+  "largefilesupport=1",
+  // QuickTime の日時は仕様上 UTC で記録される。ローカル時刻に変換させる
+  "-api",
+  "QuickTimeUTC=1",
+  ...DATE_TAGS.map((tag) => `-${tag}`),
+  "-MIMEType",
+  "-@",
+  "-", // 対象ファイルは stdin から受け取る (ARG_MAX と引用符の問題を回避)
+];
+
 export async function readBatch(paths: string[]): Promise<ExifResult[]> {
   if (paths.length === 0) return [];
 
   const cmd = new Deno.Command("exiftool", {
-    args: [
-      "-json",
-      "-q", // 「N image files read」等の進捗表示を抑制する (警告・エラーは残る)
-      "-fast2", // メタデータ以降を読まない。RAW で特に効く
-      "-charset",
-      "filename=utf8",
-      "-api",
-      "largefilesupport=1",
-      // QuickTime の日時は仕様上 UTC で記録される。ローカル時刻に変換させる
-      "-api",
-      "QuickTimeUTC=1",
-      "-DateTimeOriginal",
-      "-CreateDate",
-      "-MediaCreateDate",
-      "-TrackCreateDate",
-      "-MIMEType",
-      "-@",
-      "-", // 対象ファイルは stdin から受け取る (ARG_MAX と引用符の問題を回避)
-    ],
+    args: [...EXIFTOOL_ARGS],
     stdin: "piped",
     stdout: "piped",
     stderr: "piped",

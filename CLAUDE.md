@@ -90,6 +90,14 @@ JPEG の中身に `.ARW` という名前を付けたファイルへの書き込�
 テストでフィクスチャを作る際は、`.jpg` として EXIF を書いてから改名する
 (`test/helpers.ts` の `makeJpeg` がそうしている)。
 
+### exiftool に `-fast2` を付けてはならない
+
+高速化のつもりで付けると、`moov` アトムが `mdat` の後ろにある
+MP4 / MOV の日時を取り逃し、動画が静かに `_no_date` へ落ちる。
+速度上の利点は測定できていない。
+詳細は [docs/design-decisions.md](docs/design-decisions.md) を参照。
+`test/e2e_test.ts` に引数を検査するテストがある。
+
 ### 動画の日時は UTC
 
 QuickTime / MP4 の日時は仕様上 UTC。`-api QuickTimeUTC=1` で変換している。
