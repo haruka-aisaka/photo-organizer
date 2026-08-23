@@ -78,7 +78,13 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${{ steps.version.outputs.version }}"
-          mkdir -p dist
+
+          # skopeo コンテナは root でファイルを作る。
+          # /tmp は sticky bit が立っているため runner ユーザーが
+          # root 所有のファイルを削除できない。
+          # workspace 配下の作業ディレクトリを使う。
+          WORK="$GITHUB_WORKSPACE/.build"
+          mkdir -p "$WORK" dist
 
           for ARCH in amd64 arm64; do
             echo "::group::$ARCH のアーカイブを作成"
@@ -90,21 +96,22 @@ jobs:
               --cache-from type=gha \
               --load .
 
-            docker save -o "/tmp/oci-$ARCH.tar" "photo-organizer:$VERSION"
-            chmod 644 "/tmp/oci-$ARCH.tar"
+            docker save -o "$WORK/oci-$ARCH.tar" "photo-organizer:$VERSION"
+            chmod 644 "$WORK/oci-$ARCH.tar"
 
-            docker run --rm -v /tmp:/work quay.io/skopeo/stable:latest copy \
+            docker run --rm -v "$WORK:/work" quay.io/skopeo/stable:latest copy \
               "oci-archive:/work/oci-$ARCH.tar" \
               "docker-archive:/work/docker-$ARCH.tar:photo-organizer:$VERSION"
 
-            gzip -c "/tmp/docker-$ARCH.tar" \
+            gzip -c "$WORK/docker-$ARCH.tar" \
               > "dist/photo-organizer-$VERSION-$ARCH-docker.tar.gz"
 
             docker rmi "photo-organizer:$VERSION" || true
-            rm -f "/tmp/oci-$ARCH.tar" "/tmp/docker-$ARCH.tar"
+            rm -f "$WORK/oci-$ARCH.tar" "$WORK/docker-$ARCH.tar"
             echo "::endgroup::"
           done
 
+          rmdir "$WORK" || true
           ls -lh dist/
 
       # 古い Docker が読める形式になっているかを実際に確認する
