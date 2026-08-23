@@ -1,51 +1,57 @@
-# QNAP Container Station の Applications → Create にそのまま貼り付けて使う。
-# SSH は不要 (Images → Import でイメージを取り込んでおくこと)。
+# 写真の自動整理ツール。
 #
-# volumes のパスは NAS 上の実態に合わせること。QNAP では共有フォルダは
-#   /share/<共有名>                   (シンボリックリンク)
-#   /share/CACHEDEV1_DATA/<共有名>    (実パス)
-# の両方から見える。まず実パスで試し、通らなければシンボリックリンク側を使う。
+# 使い方:
+#   1. volumes のパスを自分の環境に合わせて書き換える
+#   2. docker compose up -d
+#
+# QNAP Container Station で使う場合は docs/setup-qnap.md を参照。
 services:
   photo-organizer:
-    image: photo-organizer:0.1.2
+    image: ghcr.io/haruka-aisaka/photo-organizer:0.1.2
     container_name: photo-organizer
     restart: unless-stopped
 
     volumes:
-      # 左辺は NAS 上の実パス。SSH で `ls -d /share/*/CameraPhotos` 等で確認する。
-      - /share/CACHEDEV1_DATA/BulkData/CameraPhotos:/data
-      # 上記で作成に失敗する場合はこちらを使う:
-      # - /share/BulkData/CameraPhotos:/data
+      # 【要変更】写真を保管するディレクトリを /data に割り当てる。
+      # この直下に _Inbox / 年/年-月 / _Unsorted が作られる。
+      - /path/to/your/photos:/data
 
     environment:
+      # 撮影日時の解釈に使うタイムゾーン。
       TZ: Asia/Tokyo
-      # Samba での転送完了を待つ秒数。これより短い間隔でサイズが変化していれば処理しない。
+
+      # 転送完了と判定するまでの無変化時間 (秒)。
+      # ネットワーク越しにコピーする場合、小さすぎると
+      # 書き込み途中のファイルに触れてしまう。
       STABLE_SECONDS: "5"
+
       # exiftool 1 回の呼び出しで読むファイル数。
       BATCH_SIZE: "200"
+
       # quarantine = 重複を _Unsorted/_duplicates へ退避 (既定・安全)
       # delete     = 内容が完全一致した重複のみ削除
       DUPLICATE_POLICY: quarantine
-      # 本ツールが作るフォルダのパーミッション。
-      # user が root のままだと作られたフォルダは root 所有になり、
-      # Samba のログインユーザーは root のグループに属さないため
-      # 775 では「その他」に書き込み権が無く _Inbox に投入できない。
-      # 共有フォルダ自体が QTS の権限で保護されているため 777 で運用する。
-      # user を共有フォルダの実 UID:GID に合わせるなら 775 に戻してよい。
+
+      # 本ツールが新規作成するディレクトリのパーミッション (8 進数)。
+      # コンテナを root で動かしつつ、別のユーザーが SMB や NFS 経由で
+      # 書き込む場合は 777 が必要になることが多い。
+      # 詳細は docs/operations.md の「パーミッション」を参照。
       DIR_MODE: "777"
-      # inotify を取りこぼした場合の保険となる走査間隔。
+
+      # ファイル変更通知を取りこぼした場合の保険となる走査間隔 (ミリ秒)。
       POLL_INTERVAL_MS: "60000"
+
+      # 整理できたファイルを 1 件ずつログに出すか。
+      # 大量移行時は 0 にすると進捗のみの出力になる。
       LOG_EACH: "1"
 
-    # 投入されたファイルの所有者は rename により保持されるため、写真そのものは
-    # Samba のユーザー所有のままになる。ここで指定したユーザーの影響を受けるのは
-    # 本ツールが新規作成するフォルダの所有者だけ。
-    # 既定の root で問題が出た場合のみ、共有フォルダの実 UID:GID に合わせる
-    # (SSH で `stat -c '%u:%g' /share/CACHEDEV1_DATA/BulkData` で確認できる)。
+    # 投入されたファイルの所有者は rename により保持されるため、
+    # 写真そのものは投入したユーザーの所有のままになる。
+    # ここで指定したユーザーの影響を受けるのは、
+    # 本ツールが新規作成するディレクトリの所有者だけ。
     user: "0:0"
 
-    # TS-216G は RAM 4GB (増設不可)。実測ピークは約 39MiB だが上限を設けて
-    # 万一の暴走が NAS 全体に波及しないようにする。
+    # 実測ピークは約 39MiB。万一の暴走に備えて上限を設ける。
     mem_limit: 256m
 
     logging:

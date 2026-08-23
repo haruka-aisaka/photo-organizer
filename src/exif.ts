@@ -30,7 +30,9 @@ export function parseExifDate(raw: unknown): Timestamp | null {
   if (!m) return null;
   const [year, month, day, hour, minute, second] = m.slice(1).map(Number);
   // 年月日が 0 のものは「未設定」を意味する
-  if (year < 1900 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  if (year < 1900 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return null;
+  }
   if (hour > 23 || minute > 59 || second > 59) return null;
   return { year, month, day, hour, minute, second };
 }
@@ -56,16 +58,20 @@ export async function readBatch(paths: string[]): Promise<ExifResult[]> {
       "-json",
       "-q", // 「N image files read」等の進捗表示を抑制する (警告・エラーは残る)
       "-fast2", // メタデータ以降を読まない。RAW で特に効く
-      "-charset", "filename=utf8",
-      "-api", "largefilesupport=1",
+      "-charset",
+      "filename=utf8",
+      "-api",
+      "largefilesupport=1",
       // QuickTime の日時は仕様上 UTC で記録される。ローカル時刻に変換させる
-      "-api", "QuickTimeUTC=1",
+      "-api",
+      "QuickTimeUTC=1",
       "-DateTimeOriginal",
       "-CreateDate",
       "-MediaCreateDate",
       "-TrackCreateDate",
       "-MIMEType",
-      "-@", "-", // 対象ファイルは stdin から受け取る (ARG_MAX と引用符の問題を回避)
+      "-@",
+      "-", // 対象ファイルは stdin から受け取る (ARG_MAX と引用符の問題を回避)
     ],
     stdin: "piped",
     stdout: "piped",
@@ -86,7 +92,12 @@ export async function readBatch(paths: string[]): Promise<ExifResult[]> {
   if (err) log.warn("exiftool からの警告", { detail: err.slice(0, 2000) });
   if (!out) {
     log.error("exiftool が出力を返さなかった", { code, count: paths.length });
-    return paths.map((p) => ({ path: p, timestamp: null, source: null, mimeType: null }));
+    return paths.map((p) => ({
+      path: p,
+      timestamp: null,
+      source: null,
+      mimeType: null,
+    }));
   }
 
   let parsed: Record<string, unknown>[];
@@ -94,12 +105,19 @@ export async function readBatch(paths: string[]): Promise<ExifResult[]> {
     parsed = JSON.parse(out);
   } catch (e) {
     log.error("exiftool の JSON を解析できなかった", { error: String(e) });
-    return paths.map((p) => ({ path: p, timestamp: null, source: null, mimeType: null }));
+    return paths.map((p) => ({
+      path: p,
+      timestamp: null,
+      source: null,
+      mimeType: null,
+    }));
   }
 
   const byPath = new Map<string, ExifResult>();
   for (const entry of parsed) {
-    const source = typeof entry.SourceFile === "string" ? entry.SourceFile : null;
+    const source = typeof entry.SourceFile === "string"
+      ? entry.SourceFile
+      : null;
     if (!source) continue;
     let timestamp: Timestamp | null = null;
     let usedTag: string | null = null;

@@ -75,7 +75,12 @@ export async function runPass(
     return { totals, pending, actions };
   }
 
-  log.info("整理を開始", { files: ready.length, pending, ignored, dryRun: cfg.dryRun });
+  log.info("整理を開始", {
+    files: ready.length,
+    pending,
+    ignored,
+    dryRun: cfg.dryRun,
+  });
 
   for (let i = 0; i < ready.length; i += cfg.batchSize) {
     const batch = ready.slice(i, i + cfg.batchSize);
@@ -86,7 +91,12 @@ export async function runPass(
         action = await organizeOne(cfg, result);
       } catch (e) {
         // 移動に失敗しても原本は消さない。次回の巡回で再試行される。
-        action = { source: result.path, outcome: "error", destination: null, detail: String(e) };
+        action = {
+          source: result.path,
+          outcome: "error",
+          destination: null,
+          detail: String(e),
+        };
       }
       totals[action.outcome]++;
       actions.push(action);
@@ -97,9 +107,11 @@ export async function runPass(
       };
       // 退避とエラーは件数に関わらず必ず出す。見逃すと写真が行方不明になる。
       if (action.outcome === "error") log.error("整理に失敗", fields);
-      else if (action.outcome !== "archived") log.warn(`退避 (${action.outcome})`, fields);
-      else if (cfg.logEach) log.info(cfg.dryRun ? "整理予定" : "整理完了", fields);
-      else if (totals.archived % 500 === 0) {
+      else if (action.outcome !== "archived") {
+        log.warn(`退避 (${action.outcome})`, fields);
+      } else if (cfg.logEach) {
+        log.info(cfg.dryRun ? "整理予定" : "整理完了", fields);
+      } else if (totals.archived % 500 === 0) {
         log.info("進捗", { archived: totals.archived, total: ready.length });
       }
     }

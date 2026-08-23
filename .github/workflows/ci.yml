@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: 型チェックと E2E テスト
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: イメージをビルド
+        run: docker build -t photo-organizer:ci .
+
+      - name: 型チェック
+        run: |
+          docker run --rm \
+            -v "$PWD/src:/app/src:ro" \
+            --entrypoint deno photo-organizer:ci \
+            check src/main.ts
+
+      - name: フォーマット確認
+        run: |
+          docker run --rm \
+            -v "$PWD/src:/app/src:ro" \
+            -v "$PWD/test:/app/test:ro" \
+            --entrypoint deno photo-organizer:ci \
+            fmt --check src/ test/
+
+      - name: E2E テスト
+        run: |
+          docker run --rm \
+            -v "$PWD/src:/app/src:ro" \
+            -v "$PWD/test:/app/test:ro" \
+            -v "$PWD/test/readonly:/readonly:ro" \
+            --entrypoint deno photo-organizer:ci \
+            test --allow-all test/e2e_test.ts

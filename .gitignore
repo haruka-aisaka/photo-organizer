@@ -1,2 +1,5 @@
 *.log
 .DS_Store
+*.tar
+*.tar.gz
+dist/

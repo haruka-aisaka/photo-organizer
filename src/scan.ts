@@ -38,7 +38,12 @@ export class StabilityTracker {
   #seen = new Map<string, Seen>();
 
   /** 安定していれば true。まだ書き込み中の可能性があれば false。 */
-  check(path: string, size: number, mtimeMs: number, stableSeconds: number): boolean {
+  check(
+    path: string,
+    size: number,
+    mtimeMs: number,
+    stableSeconds: number,
+  ): boolean {
     const now = Date.now();
     const prev = this.#seen.get(path);
     if (!prev || prev.size !== size || prev.mtimeMs !== mtimeMs) {
@@ -110,7 +115,14 @@ export async function scanInbox(
         continue;
       }
       alive.add(path);
-      if (tracker.check(path, stat.size, stat.mtime?.getTime() ?? 0, cfg.stableSeconds)) {
+      if (
+        tracker.check(
+          path,
+          stat.size,
+          stat.mtime?.getTime() ?? 0,
+          cfg.stableSeconds,
+        )
+      ) {
         ready.push(path);
       } else {
         pending++;

@@ -76,7 +76,10 @@ export function targetRelPath(ts: Timestamp, originalName: string): string {
  * mkdir のモード指定は umask に削られるため chmod で明示する。
  * 既存フォルダには触らない (共有フォルダのルートの設定を壊さないため)。
  */
-export async function ensureDirWithMode(dir: string, mode: number): Promise<void> {
+export async function ensureDirWithMode(
+  dir: string,
+  mode: number,
+): Promise<void> {
   const parts = dir.split("/");
   let cur = "";
   for (const part of parts) {
@@ -193,26 +196,54 @@ export async function organizeOne(
   const name = src.split("/").pop()!;
 
   if (!result.timestamp) {
-    return await quarantine(cfg, src, "_no_date", "no_date", result.mimeType ?? "unknown");
+    return await quarantine(
+      cfg,
+      src,
+      "_no_date",
+      "no_date",
+      result.mimeType ?? "unknown",
+    );
   }
 
   const dst = join(cfg.archive, targetRelPath(result.timestamp, name));
 
   if (!await exists(dst)) {
     if (!cfg.dryRun) await move(src, dst, cfg.dirMode);
-    return { source: src, outcome: "archived", destination: dst, detail: result.source ?? undefined };
+    return {
+      source: src,
+      outcome: "archived",
+      destination: dst,
+      detail: result.source ?? undefined,
+    };
   }
 
   // 移動先に同名ファイルがある。内容が同一なら再投入なので取り込まない。
   if (await filesEqual(src, dst)) {
     if (cfg.duplicatePolicy === "delete") {
       if (!cfg.dryRun) await Deno.remove(src);
-      return { source: src, outcome: "duplicate", destination: null, detail: `既存と同一: ${dst}` };
+      return {
+        source: src,
+        outcome: "duplicate",
+        destination: null,
+        detail: `既存と同一: ${dst}`,
+      };
     }
-    return await quarantine(cfg, src, "_duplicates", "duplicate", `既存と同一: ${dst}`);
+    return await quarantine(
+      cfg,
+      src,
+      "_duplicates",
+      "duplicate",
+      `既存と同一: ${dst}`,
+    );
   }
 
   // 同名だが内容が異なる。無言で上書きすると写真を失うため退避して報告する。
   log.error("同名で内容の異なるファイルを検出", { source: src, existing: dst });
-  return await quarantine(cfg, src, "_conflicts", "conflict", `既存と内容が相違: ${dst}`);
+  return await quarantine(
+    cfg,
+    src,
+    "_conflicts",
+    "conflict",
+    `既存と内容が相違: ${dst}`,
+  );
 }

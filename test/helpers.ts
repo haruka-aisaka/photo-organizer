@@ -93,7 +93,8 @@ export async function makeMp4(
   await Deno.copyFile(FIXTURE_MP4, path);
   await exiftool([
     "-overwrite_original",
-    "-api", "QuickTimeUTC=0",
+    "-api",
+    "QuickTimeUTC=0",
     `-QuickTime:CreateDate=${utcDate}`,
     path,
   ]);
