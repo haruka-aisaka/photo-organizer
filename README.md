@@ -51,13 +51,49 @@ docker run --rm \
   test --allow-all test/e2e_test.ts
 ```
 
-### 2. イメージを tar に固める
+### 2. イメージを tar に固める (形式に注意)
+
+**`docker save` の出力をそのまま渡すと Container Station が
+`invalid file format` で拒否する。** 新しい Docker (25 以降 / containerd
+イメージストア) の `docker save` は OCI アーカイブ形式 (`oci-layout` +
+`blobs/`) を出力するが、Container Station 同梱の Docker は
+OCI アーカイブに対応していないため読めない。
+
+古い Docker が読めるレガシー形式 (`repositories` + `<id>/layer.tar`) に
+変換して渡す。skopeo を使うのが確実。
 
 ```bash
-docker save photo-organizer:0.1.0 | gzip > photo-organizer-0.1.0.tar.gz
+# 1. OCI アーカイブとして書き出す
+docker save -o /tmp/po-oci.tar photo-organizer:0.1.0
+chmod 644 /tmp/po-oci.tar
+
+# 2. レガシー docker-archive 形式へ変換する
+docker run --rm -v /tmp:/work quay.io/skopeo/stable:latest copy \
+  oci-archive:/work/po-oci.tar \
+  docker-archive:/work/po-docker.tar:photo-organizer:0.1.0
+
+# 3. 圧縮する
+gzip -c /tmp/po-docker.tar > photo-organizer-0.1.0-docker.tar.gz
 ```
 
-約 85MB。これを NAS から見える場所 (例: `Public` 共有) に置く。
+変換できたことを確認する。
+
+```bash
+tar tzf photo-organizer-0.1.0-docker.tar.gz | grep -qx oci-layout \
+  && echo "NG: OCI 形式のまま" || echo "OK: レガシー形式"
+tar tzf photo-organizer-0.1.0-docker.tar.gz | grep -qx repositories \
+  && echo "OK: repositories あり" || echo "NG: repositories なし"
+```
+
+念のため往復検証しておく (イメージを消してから tar から復元し、テストを通す)。
+
+```bash
+docker rmi photo-organizer:0.1.0
+docker load -i /tmp/po-docker.tar
+# 復元したイメージで E2E テストを再実行する
+```
+
+これを NAS から見える場所 (例: `Public` 共有) に置く。約 84MB。
 
 ### 3. Container Station に取り込む (SSH 不要)
 
@@ -66,8 +102,9 @@ CLI (`docker load` + `docker run`) でも動作はするが、その方法で作
 NAS 再起動後の自動復帰が必要なので、**UI から登録する**。
 
 1. Container Station → **Images** → **Import**
-2. ソースに tar.gz を指定する。Samba で共有をマウントしていれば
-   ブラウザのファイル選択からネットワーク上のファイルを直接指定できる
+2. ソースに上記で作った `-docker.tar.gz` を指定する。Samba で共有を
+   マウントしていれば、ブラウザのファイル選択からネットワーク上の
+   ファイルを直接指定できる
 3. 取り込み後、Images 一覧に `photo-organizer:0.1.0` が現れることを確認する
 
 ### 4. アプリケーションとして起動する
