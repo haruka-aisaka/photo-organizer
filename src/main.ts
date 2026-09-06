@@ -1,4 +1,5 @@
 import { loadConfig } from "./config.ts";
+import { detectHandleChecker, type HandleChecker } from "./handles.ts";
 import { ensureDirs, runPass, RunState } from "./run.ts";
 
 import { log } from "./log.ts";
@@ -43,11 +44,32 @@ async function main(): Promise<void> {
     archive: cfg.archive,
     unsorted: cfg.unsorted,
     stableSeconds: cfg.stableSeconds,
+    closeStableSeconds: cfg.closeStableSeconds,
+    handleCheck: cfg.handleCheck,
     batchSize: cfg.batchSize,
     duplicatePolicy: cfg.duplicatePolicy,
     dryRun: cfg.dryRun,
     runOnce: cfg.runOnce,
   });
+
+  // 転送中判定の方式を起動時に確定し、必ずログで分かるようにする。
+  // ハンドル検知が意図せず無効なまま運用される事故を防ぐため。
+  let handles: HandleChecker | null = null;
+  if (cfg.stableSeconds === 0) {
+    log.info("転送中判定: STABLE_SECONDS=0 のため待たずに即時処理する");
+  } else {
+    handles = detectHandleChecker(cfg.handleCheck);
+    if (handles.available) {
+      log.info("転送中判定: オープンハンドル検知が有効", {
+        detail: handles.reason,
+      });
+    } else {
+      log.warn(
+        "転送中判定: ハンドル検知が使えないため安定待ちと mtime 鮮度で判定する",
+        { reason: handles.reason },
+      );
+    }
+  }
 
   if (!cfg.dryRun) await ensureDirs(cfg);
 
@@ -55,7 +77,7 @@ async function main(): Promise<void> {
 
   // 1 回だけ走らせるモード。移行作業と E2E テストで使う。
   if (cfg.runOnce) {
-    const { totals } = await runPass(cfg, state);
+    const { totals } = await runPass(cfg, state, handles);
     // 空フォルダの削除は「2 巡連続で空」を条件にしている。
     // 1 回で終了するモードでは 2 巡目が来ないため、ここで掃除を仕上げる。
     // このモードは一括処理が目的で、処理直後に終了するため、
@@ -120,11 +142,15 @@ async function main(): Promise<void> {
         if (stopping) break;
       }
       lastPassAt = Date.now();
-      const { pending } = await runPass(cfg, state, () => stopping);
+      const { pending } = await runPass(cfg, state, handles, () => stopping);
       if (stopping) break;
-      // 転送待ちがあるなら次の判定時刻まで、なければ保険の間隔まで待つ
+      // 転送待ちがあるなら次の判定時刻まで、なければ保険の間隔まで待つ。
+      // 判定に使う待ち時間は方式で異なる (ハンドル検知時はクローズ後の待ち)
+      const windowSeconds = handles?.available
+        ? cfg.closeStableSeconds
+        : cfg.stableSeconds;
       const delay = pending > 0
-        ? Math.max(1_000, cfg.stableSeconds * 1000)
+        ? Math.max(1_000, windowSeconds * 1000)
         : cfg.pollIntervalMs;
       await waiter.wait(delay);
     } catch (e) {

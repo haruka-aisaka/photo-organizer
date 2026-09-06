@@ -1,5 +1,6 @@
 import type { Config } from "./config.ts";
 import { readBatch } from "./exif.ts";
+import type { HandleChecker } from "./handles.ts";
 import { ensureDirWithMode, organizeOne } from "./organize.ts";
 import type { Action, Outcome } from "./organize.ts";
 import { EmptyDirReaper, scanInbox, StabilityTracker } from "./scan.ts";
@@ -85,11 +86,13 @@ export async function ensureDirs(cfg: Config): Promise<void> {
 export async function runPass(
   cfg: Config,
   state: RunState,
+  /** オープンハンドル検知。null なら安定待ちのみで判定する。 */
+  handles: HandleChecker | null = null,
   /** true を返したらファイルの境界で処理を切り上げる。 */
   shouldStop: () => boolean = () => false,
 ): Promise<PassResult> {
-  const scanned = await scanInbox(cfg, state.tracker);
-  const { pending, ignored } = scanned;
+  const scanned = await scanInbox(cfg, state.tracker, handles);
+  const { pending, pendingOpen, ignored } = scanned;
   const stuck = scanned.ready.filter((p) => state.stuckSources.has(p));
   const ready = scanned.ready.filter((p) => !state.stuckSources.has(p));
   if (stuck.length > 0) {
@@ -116,7 +119,9 @@ export async function runPass(
   if (ready.length === 0) {
     // 大量投入中は inotify が高頻度で発火するため、同じ内容を連呼しない
     if (pending > 0 && shouldLogPending(pending)) {
-      log.info("転送完了を待機中", { pending, ignored });
+      // open はクライアントが開いたままのファイル数。
+      // 転送が終わらない場合に理由を切り分けられるよう出しておく
+      log.info("転送完了を待機中", { pending, open: pendingOpen, ignored });
     }
     await sweepEmptyDirs();
     return { totals, pending, actions };

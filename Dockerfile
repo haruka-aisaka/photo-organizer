@@ -28,10 +28,11 @@ LABEL org.opencontainers.image.title="photo-organizer" \
       org.opencontainers.image.source="https://github.com/haruka-aisaka/photo-organizer" \
       org.opencontainers.image.licenses="MIT"
 
-# 権限は最小限。/data 配下の読み書きと exiftool の実行のみ許可する
+# 権限は最小限。/data 配下の読み書きと exiftool の実行のみ許可する。
+# /proc の読み取りはオープンハンドル検知 (転送中ファイルの判定) に使う
 ENTRYPOINT ["deno", "run", \
   "--cached-only", \
-  "--allow-read=/data", \
+  "--allow-read=/data,/proc", \
   "--allow-write=/data", \
   "--allow-run=exiftool", \
   "--allow-env", \
