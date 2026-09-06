@@ -3,9 +3,16 @@
  * E2E テストチェックリストに対応するテスト。
  * 各テストの見出しにチェックリストの項目名を対応させている。
  */
-import { assert, assertEquals, assertStringIncludes } from "@std/assert";
+import {
+  assert,
+  assertEquals,
+  assertStringIncludes,
+  assertThrows,
+} from "@std/assert";
 import { join } from "@std/path";
 import { loadConfig } from "../src/config.ts";
+import { detectHandleChecker } from "../src/handles.ts";
+import { isMtimeFresh, StabilityTracker } from "../src/scan.ts";
 import { ensureDirs, runPass, RunState } from "../src/run.ts";
 
 import {
@@ -900,4 +907,218 @@ Deno.test("エッジ: 1 回で終了するモードでは空フォルダを同�
   // main.ts の runOnce 経路と同じことをする
   await state.reaper.sweep(ws.cfg.inbox);
   assertEquals(listDirs(ws.inbox), [], "1 回の実行で掃除されるべき");
+});
+
+// ------------------------- 転送中判定 (2026-09-07 転送中ファイルの誤処理防止)
+// 変更定義書 docs/changes/2026-09-07-transfer-detection.md に対応する。
+
+Deno.test("転送中判定: mtime 鮮度の境界", () => {
+  const now = 1_000_000_000_000;
+  assert(isMtimeFresh(now - 5_000, 60, now), "直近の書き込みは fresh");
+  assert(!isMtimeFresh(now - 61_000, 60, now), "閾値より古ければ stale");
+  assert(
+    isMtimeFresh(now + 30_000, 60, now),
+    "少し未来 (時計ずれの範囲) は書き込み直後の可能性があるので待つ",
+  );
+  assert(
+    !isMtimeFresh(now + 61_000, 60, now),
+    "大きく未来 (壊れた時計) のファイルを永遠に待たない",
+  );
+  assert(!isMtimeFresh(0, 60, now), "mtime が取れないファイルは対象外");
+});
+
+Deno.test("転送中判定: 開いている観測が続く限り安定とみなさない", async () => {
+  const tracker = new StabilityTracker();
+  const p = "/x/a.jpg";
+  assertEquals(tracker.check(p, 100, 1, 0.1, true), false);
+  await sleep(150);
+  // サイズ・mtime は安定時間を満たしているが、まだ開いている
+  assertEquals(tracker.check(p, 100, 1, 0.1, true), false);
+  await sleep(150);
+  // 最後に開いているのを見てから待ち時間が経過した → 安定
+  assertEquals(tracker.check(p, 100, 1, 0.1, false), true);
+});
+
+Deno.test("転送中判定: 閉じた後も待ち時間が経つまで安定とみなさない", async () => {
+  const tracker = new StabilityTracker();
+  const p = "/x/b.jpg";
+  tracker.check(p, 100, 1, 0.2, true);
+  await sleep(250);
+  assertEquals(tracker.check(p, 100, 1, 0.2, true), false);
+  await sleep(100);
+  // 閉じられたが、開いていた観測から 0.2 秒経っていない
+  assertEquals(tracker.check(p, 100, 1, 0.2, false), false);
+  await sleep(150);
+  assertEquals(tracker.check(p, 100, 1, 0.2, false), true);
+});
+
+Deno.test("設定: HANDLE_CHECK=off でハンドル検知を無効化できる", () => {
+  const off = detectHandleChecker("off");
+  assertEquals(off.available, false);
+  assertStringIncludes(off.reason, "HANDLE_CHECK=off");
+  // on はコンテナ内 (プロセスが少ない環境) でも強制的に有効になる
+  const on = detectHandleChecker("on");
+  assertEquals(on.available, true, on.reason);
+});
+
+Deno.test("設定: 転送中判定の既定値と検証", () => {
+  const keys = ["STABLE_SECONDS", "CLOSE_STABLE_SECONDS", "HANDLE_CHECK"];
+  const saved = new Map(keys.map((k) => [k, Deno.env.get(k)]));
+  try {
+    for (const k of keys) Deno.env.delete(k);
+    const cfg = loadConfig();
+    // ハンドル検知が使えない環境でも iOS の書き込み停滞を跨げる長さ
+    assertEquals(cfg.stableSeconds, 60);
+    assertEquals(cfg.closeStableSeconds, 30);
+    assertEquals(cfg.handleCheck, "auto");
+
+    // 0 を許すと安定確認ごと飛び、開いているファイルまで即時処理される
+    Deno.env.set("CLOSE_STABLE_SECONDS", "0");
+    assertEquals(loadConfig().closeStableSeconds, 1);
+
+    Deno.env.set("HANDLE_CHECK", "maybe");
+    assertThrows(() => loadConfig(), Error, "HANDLE_CHECK");
+  } finally {
+    for (const [k, v] of saved) {
+      if (v === undefined) Deno.env.delete(k);
+      else Deno.env.set(k, v);
+    }
+  }
+});
+
+Deno.test("転送中: 開いたままのファイルはサイズが安定していても移動されない", async () => {
+  const ws = await makeWorkspace({ stableSeconds: 60, closeStableSeconds: 1 });
+  const path = await makeJpeg(ws.inbox, "IMG_0001.JPG", "2026:09:07 10:00:00");
+  const checker = detectHandleChecker("on");
+  assert(checker.available, checker.reason);
+  const state = new RunState();
+  // SMB クライアントが転送中 (停滞中) の状況: ハンドルは開いたまま
+  const f = await Deno.open(path, { read: true });
+  try {
+    await runPass(ws.cfg, state, checker);
+    await sleep(1200); // 待ち時間 (1 秒) は満たすが、まだ開いている
+    const r = await runPass(ws.cfg, state, checker);
+    assertEquals(r.totals.archived, 0, "開いている間は移動しない");
+    assertEquals(r.pending, 1);
+  } finally {
+    f.close();
+  }
+  // 閉じた直後は「閉じてから 1 秒」を満たさないので、まだ待つ
+  const soon = await runPass(ws.cfg, state, checker);
+  assertEquals(soon.totals.archived, 0, "閉じた直後はまだ移動しない");
+  await sleep(1200);
+  const done = await runPass(ws.cfg, state, checker);
+  assertEquals(done.totals.archived, 1, "閉じて待ち時間が過ぎたら整理される");
+});
+
+Deno.test("転送中: 開いているファイルと完了したファイルの混在では完了分だけ整理される", async () => {
+  const ws = await makeWorkspace({ stableSeconds: 60, closeStableSeconds: 1 });
+  const checker = detectHandleChecker("on");
+  const state = new RunState();
+  await makeJpeg(ws.inbox, "DONE.JPG", "2026:09:07 10:00:00");
+  const busy = await makeJpeg(ws.inbox, "BUSY.JPG", "2026:09:07 11:00:00");
+  const f = await Deno.open(busy, { read: true });
+  try {
+    await runPass(ws.cfg, state, checker);
+    await sleep(1200);
+    const r = await runPass(ws.cfg, state, checker);
+    assertEquals(r.totals.archived, 1, "閉じている方だけ整理される");
+    assertEquals(r.pending, 1);
+    assertEquals(listFiles(ws.inbox), ["BUSY.JPG"]);
+  } finally {
+    f.close();
+  }
+});
+
+Deno.test("転送中: STABLE_SECONDS=0 の移行モードではハンドル検知をせず即時処理する", async () => {
+  const ws = await makeWorkspace(); // stableSeconds は 0
+  const checker = detectHandleChecker("on");
+  const path = await makeJpeg(ws.inbox, "IMG_0004.JPG", "2026:09:07 10:00:00");
+  const f = await Deno.open(path, { read: true });
+  try {
+    const r = await runPass(ws.cfg, new RunState(), checker);
+    assertEquals(r.totals.archived, 1, "移行モードは従来どおり即時処理");
+  } finally {
+    f.close();
+  }
+});
+
+Deno.test("転送中: 書き込みが続くファイルは完了まで移動されない (フォールバック)", async () => {
+  const ws = await makeWorkspace({ stableSeconds: 1 });
+  const state = new RunState();
+  const path = await makeJpeg(ws.inbox, "IMG_0002.JPG", "2026:09:07 10:00:00");
+  // JPEG の末尾にゴミが付いても日時は読めるので、追記で転送中を再現できる
+  const f = await Deno.open(path, { append: true });
+  try {
+    for (let i = 0; i < 3; i++) {
+      await f.write(new Uint8Array(1024));
+      const r = await runPass(ws.cfg, state); // handles なし = フォールバック
+      assertEquals(r.totals.archived, 0, "書き込みが続く間は移動しない");
+      await sleep(450);
+    }
+  } finally {
+    f.close();
+  }
+  // 安定時間と mtime 鮮度 (どちらも 1 秒) を満たせば処理される
+  await sleep(1200);
+  const done = await runPass(ws.cfg, state);
+  assertEquals(done.totals.archived, 1, "書き込みが止まれば整理される");
+});
+
+Deno.test("転送中: 未来の mtime は書き込み直後とみなして見送る (フォールバック)", async () => {
+  const ws = await makeWorkspace({ stableSeconds: 1 });
+  const state = new RunState();
+  const path = await makeJpeg(ws.inbox, "IMG_0003.JPG", "2026:09:07 10:00:00");
+  // クライアントの時計が少し進んでいる状況: mtime が 2 秒未来
+  const future = new Date(Date.now() + 2_000);
+  await Deno.utime(path, future, future);
+  await runPass(ws.cfg, state);
+  await sleep(1100);
+  const blocked = await runPass(ws.cfg, state);
+  assertEquals(blocked.totals.archived, 0, "mtime が新しすぎる間は見送る");
+  assertEquals(blocked.pending, 1);
+  // 壁時計が mtime + 安定時間を過ぎれば処理される (永遠には待たない)
+  await sleep(2200);
+  const done = await runPass(ws.cfg, state);
+  assertEquals(done.totals.archived, 1);
+});
+
+Deno.test("転送中: 過去の mtime を持つファイルは安定後すぐ処理される (Finder 型コピー)", async () => {
+  const ws = await makeWorkspace({ stableSeconds: 1 });
+  const state = new RunState();
+  const path = await makeJpeg(ws.inbox, "IMG_0006.JPG", "2026:09:07 10:00:00");
+  // Finder はコピー完了後にコピー元の mtime を付け直す
+  const past = new Date("2020-01-01T00:00:00Z");
+  await Deno.utime(path, past, past);
+  await runPass(ws.cfg, state);
+  await sleep(1100);
+  const done = await runPass(ws.cfg, state);
+  assertEquals(done.totals.archived, 1, "過去の mtime は鮮度チェックの対象外");
+});
+
+Deno.test("転送中: 作成直後の 0 バイトファイルは移動されない", async () => {
+  const ws = await makeWorkspace({ stableSeconds: 60 });
+  await makeGarbage(ws.inbox, "IMG_0005.JPG", "");
+  const r = await runPass(ws.cfg, new RunState());
+  assertEquals(r.pending, 1);
+  assertEquals(listFiles(ws.root), ["_Inbox/IMG_0005.JPG"], "退避もされない");
+});
+
+Deno.test("転送中: 待機ログは件数が変わらない限り連呼しない", async () => {
+  const ws = await makeWorkspace({ stableSeconds: 60 });
+  const state = new RunState();
+  for (const n of ["A", "B", "C"]) {
+    await makeGarbage(ws.inbox, `${n}.JPG`, "x");
+  }
+  const lines: string[] = [];
+  const orig = console.log;
+  console.log = (...args: unknown[]) => lines.push(args.join(" "));
+  try {
+    await runPass(ws.cfg, state);
+    await runPass(ws.cfg, state);
+  } finally {
+    console.log = orig;
+  }
+  const waits = lines.filter((l) => l.includes("転送完了を待機中"));
+  assertEquals(waits.length, 1, "同じ待機状況を連呼しない");
 });
