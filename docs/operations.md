@@ -8,9 +8,15 @@
 処理は以下の流れで進む。
 
 1. ファイル変更通知、または定期走査 (既定 60 秒) で `_Inbox` を検出
-2. サイズと更新時刻が `STABLE_SECONDS` 秒変化しないことを確認 (転送完了待ち)
+2. 転送完了を確認する (転送完了待ち)
+   - **ハンドル検知が有効な場合**: 誰もファイルを開いておらず、閉じられてから
+     `CLOSE_STABLE_SECONDS` 秒 (既定 30) サイズ・更新時刻が変化していないこと
+   - **使えない場合**: サイズ・更新時刻が `STABLE_SECONDS` 秒 (既定 60)
+     変化しておらず、更新時刻が直近すぎないこと
 3. exiftool でまとめて撮影日時を読む (`BATCH_SIZE` 件ずつ)
 4. `種別/年/年-月/撮影日時_元のファイル名.拡張子` へ移動 (種別は `Photo` / `Movie`)
+
+どちらの方式で動いているかは起動ログの `転送中判定:` の行で確認できる。
 
 ## ログの読み方
 
@@ -133,7 +139,7 @@ docker compose logs -f
 ### docker run
 
 ```bash
-docker pull ghcr.io/haruka-aisaka/photo-organizer:0.3.1
+docker pull ghcr.io/haruka-aisaka/photo-organizer:0.4.0
 docker rm -f photo-organizer
 # 起動時と同じコマンドで作り直す (タグだけ新しくする)
 ```
@@ -224,13 +230,12 @@ docker run --rm \
   -v /path/to/existing/library:/data/_Inbox:ro \
   -e TZ=Asia/Tokyo \
   -e RUN_ONCE=1 -e DRY_RUN=1 -e STABLE_SECONDS=0 \
-  ghcr.io/haruka-aisaka/photo-organizer:0.3.1
+  ghcr.io/haruka-aisaka/photo-organizer:0.4.0
 ```
 
 > **既存ライブラリは `/data/_Inbox` にマウントすること。**
-> コンテナは権限を最小化するため `/data` 配下しか読み書きできない。
-> `/source` のような別の場所にマウントして `INBOX_DIR` で指すと
-> `Requires read access` で失敗する。
+> v0.3 まではコンテナ内の権限制限により `/data` の外を読めなかった。
+> v0.4.0 で制限は無くなったが、手順を単純に保つため引き続きこの形を推奨する。
 >
 > dry-run 中は書き込まないので `:ro` を付けておくと安全。
 > 実行時は `:ro` を外す (移動するため書き込み権が必要)。
@@ -267,7 +272,9 @@ find /path/to/your/photos/_Unsorted -type f | head -50
 
 ### `_Inbox` に置いたのに処理されない
 
-- **転送完了待ち**: `転送完了を待機中 pending=N` が出ているなら正常。待つ
+- **転送完了待ち**: `転送完了を待機中 pending=N open=M` が出ているなら正常。待つ。
+  `open` が 1 以上のまま減らない場合は、どこかのクライアント (SMB セッションや
+  同期ソフト) がファイルを開きっぱなしにしている。開いている限り移動しない
 - **隠しファイル**: 先頭が `.` のファイルは意図的に無視される
 - **改行を含むファイル名**: 処理できない。エラーログに出力される。リネームする
 - **サブフォルダの奥**: 再帰的に処理されるので階層は問題にならない

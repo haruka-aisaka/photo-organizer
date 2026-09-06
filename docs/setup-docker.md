@@ -22,11 +22,17 @@ Docker が root 所有で作成し、後から書き込めなくなることが�
 docker run -d \
   --name photo-organizer \
   --restart unless-stopped \
+  --pid=host \
+  --cap-add SYS_PTRACE \
   -v /path/to/your/photos:/data \
   -e TZ=Asia/Tokyo \
   --memory 256m \
-  ghcr.io/haruka-aisaka/photo-organizer:0.3.1
+  ghcr.io/haruka-aisaka/photo-organizer:0.4.0
 ```
+
+`--pid=host` と `--cap-add SYS_PTRACE` はオープンハンドル検知
+(転送中のファイルを誰かが開いていないかの確認) に使う。
+省略しても安定待ちの判定で動作するが、起動ログに WARN が出る。
 
 ### Docker Compose
 

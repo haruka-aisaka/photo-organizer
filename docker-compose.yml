@@ -7,9 +7,17 @@
 # QNAP Container Station で使う場合は docs/setup-qnap.md を参照。
 services:
   photo-organizer:
-    image: ghcr.io/haruka-aisaka/photo-organizer:0.3.1
+    image: ghcr.io/haruka-aisaka/photo-organizer:0.4.0
     container_name: photo-organizer
     restart: unless-stopped
+
+    # オープンハンドル検知 (転送中のファイルを誰かが開いていないかの確認) に必要。
+    # NAS 上の Samba (smbd) が開いているファイルを /proc から確認することで、
+    # 転送がどれだけ停滞しても書き込み途中のファイルに触らない。
+    # 外すと安定待ちのみの判定にフォールバックする (起動ログに WARN が出る)。
+    pid: host
+    cap_add:
+      - SYS_PTRACE
 
     volumes:
       # 【要変更】写真を保管するディレクトリを /data に割り当てる。
@@ -25,10 +33,17 @@ services:
       PHOTO_SUBDIR: Photo
       MOVIE_SUBDIR: Movie
 
-      # 転送完了と判定するまでの無変化時間 (秒)。
-      # ネットワーク越しにコピーする場合、小さすぎると
-      # 書き込み途中のファイルに触れてしまう。
-      STABLE_SECONDS: "5"
+      # ハンドル検知が有効な場合: ファイルが閉じられてから
+      # 移動するまでの無変化時間 (秒)。
+      CLOSE_STABLE_SECONDS: "30"
+
+      # ハンドル検知が使えない場合の、転送完了と判定するまでの
+      # 無変化時間 (秒)。小さすぎると書き込み停滞中のファイルに触れてしまう。
+      # 一括移行 (RUN_ONCE) では 0 にすると待たずに処理する。
+      STABLE_SECONDS: "60"
+
+      # オープンハンドル検知: auto = 環境から自動判定 / off = 無効。
+      HANDLE_CHECK: auto
 
       # exiftool 1 回の呼び出しで読むファイル数。
       BATCH_SIZE: "200"

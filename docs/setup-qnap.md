@@ -32,7 +32,7 @@ File Station でフォルダのプロパティを開いて実パスを確認す�
 NAS がインターネットに接続できる場合はこちらが簡単。
 
 1. Container Station → **Images** → **Pull**
-2. イメージ名に `ghcr.io/haruka-aisaka/photo-organizer:0.3.1` を指定
+2. イメージ名に `ghcr.io/haruka-aisaka/photo-organizer:0.4.0` を指定
 3. 取得後、下記「アプリケーションとして起動する」へ
 
 ## 方法 B: イメージファイルを取り込む
@@ -80,15 +80,22 @@ CLI で作成したコンテナは Container Station の UI に表示される�
 ```yaml
 services:
   photo-organizer:
-    image: ghcr.io/haruka-aisaka/photo-organizer:0.3.1
+    image: ghcr.io/haruka-aisaka/photo-organizer:0.4.0
     container_name: photo-organizer
     restart: unless-stopped
+    # オープンハンドル検知に必要。NAS の Samba (smbd) が開いているファイルを
+    # /proc から確認し、転送中のファイルには決して触らないようにする。
+    pid: host
+    cap_add:
+      - SYS_PTRACE
     volumes:
       # 【要変更】確認した実パスに合わせる
       - /share/CACHEDEV1_DATA/MyShare/CameraPhotos:/data
     environment:
       TZ: Asia/Tokyo
-      STABLE_SECONDS: "5"
+      CLOSE_STABLE_SECONDS: "30"
+      STABLE_SECONDS: "60"
+      HANDLE_CHECK: auto
       BATCH_SIZE: "200"
       DUPLICATE_POLICY: quarantine
       DIR_MODE: "777"
@@ -100,6 +107,8 @@ services:
 
 > **Validate で弾かれる場合**: `mem_limit` と `logging` を削除してみる。
 > Container Station のパーサーが対応していないことがある。
+> `pid: host` / `cap_add` が弾かれる場合も同様に削除して構わない
+> (ハンドル検知は無効になるが、安定待ちの判定で動作は継続する)。
 >
 > **Create に失敗する場合**: `volumes` のパスをシンボリックリンク側
 > (`/share/MyShare/CameraPhotos`) に変えてみる。
@@ -107,6 +116,16 @@ services:
 ## 動作を確認する
 
 Applications → photo-organizer → ログ。
+
+まず起動直後のログで**転送中判定の方式**を確認する。
+
+```
+INFO 転送中判定: オープンハンドル検知が有効 detail="fd を読めるプロセス 230/230"
+```
+
+`WARN 転送中判定: ハンドル検知が使えないため…` と出る場合は
+`pid: host` と `cap_add: SYS_PTRACE` が効いていない。
+そのままでも動作するが、転送が長く停滞した場合の保護が弱くなる。
 
 ```
 INFO 起動 inbox="/data/_Inbox" archive="/data" unsorted="/data/_Unsorted" ...
