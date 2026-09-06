@@ -3,6 +3,14 @@
 /** 重複ファイル (移動先に同名かつ内容も同一のファイルが既に存在) の扱い。 */
 export type DuplicatePolicy = "quarantine" | "delete";
 
+/**
+ * オープンハンドル検知のモード。
+ * - auto: 環境から利用可否を自動判定する (既定)
+ * - on:   自動判定を飛ばして有効にする (テストや特殊環境用)
+ * - off:  常に無効にし、安定待ちだけで判定する
+ */
+export type HandleCheckMode = "auto" | "on" | "off";
+
 export interface Config {
   /** 監視対象。ここに投入されたファイルを整理する。 */
   inbox: string;
@@ -10,8 +18,18 @@ export interface Config {
   archive: string;
   /** 整理できなかったファイルの退避先。 */
   unsorted: string;
-  /** この秒数だけサイズと mtime が変化しなければ「転送完了」と判定する。 */
+  /**
+   * この秒数だけサイズと mtime が変化しなければ「転送完了」と判定する。
+   * オープンハンドル検知が使えない環境での主判定。0 は即時処理 (一括移行用)。
+   */
   stableSeconds: number;
+  /**
+   * オープンハンドル検知が有効なとき、ファイルが閉じられてから
+   * この秒数だけサイズと mtime が変化しなければ移動する。
+   */
+  closeStableSeconds: number;
+  /** オープンハンドル検知のモード。 */
+  handleCheck: HandleCheckMode;
   /** exiftool 1 回の呼び出しで処理するファイル数。 */
   batchSize: number;
   duplicatePolicy: DuplicatePolicy;
@@ -120,11 +138,25 @@ export function loadConfig(): Config {
     );
   }
 
+  const handleCheck = str("HANDLE_CHECK", "auto");
+  if (handleCheck !== "auto" && handleCheck !== "on" && handleCheck !== "off") {
+    throw new Error(
+      `HANDLE_CHECK は auto / on / off のみ: ${handleCheck}`,
+    );
+  }
+
   return {
     inbox,
     archive,
     unsorted,
-    stableSeconds: num("STABLE_SECONDS", 5),
+    // 既定を 5 秒から引き上げた。ハンドル検知が使えない環境で
+    // iOS の書き込み停滞を「完了」と誤判定しないため
+    // (docs/changes/2026-09-07-transfer-detection.md)。
+    stableSeconds: num("STABLE_SECONDS", 60),
+    // 0 を許すと安定確認そのものが飛び、開いているファイルまで
+    // 即時処理されてしまうため 1 秒を下限にする。
+    closeStableSeconds: Math.max(1, num("CLOSE_STABLE_SECONDS", 30)),
+    handleCheck,
     batchSize: Math.max(1, num("BATCH_SIZE", 200)),
     duplicatePolicy: policy,
     dryRun: bool("DRY_RUN", false),
