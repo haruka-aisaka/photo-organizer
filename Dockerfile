@@ -28,12 +28,13 @@ LABEL org.opencontainers.image.title="photo-organizer" \
       org.opencontainers.image.source="https://github.com/haruka-aisaka/photo-organizer" \
       org.opencontainers.image.licenses="MIT"
 
-# 権限は最小限。/data 配下の読み書きと exiftool の実行のみ許可する。
-# /proc の読み取りはオープンハンドル検知 (転送中ファイルの判定) に使う
+# v0.3 までは --allow-read=/data 等で権限を絞っていたが、オープンハンドル検知
+# (転送中ファイルの判定) が /proc を読む必要があり、Deno は /proc へのアクセスを
+# 権限昇格経路とみなして --allow-all でしか許可しない (--allow-read では不可)。
+# コンテナ側で権限を絞る方針に切り替えた (メモリ上限・イメージに余計な
+# ツールを入れない・ネットワークを使うコードを持たない)。
+# --cached-only により実行時のモジュール取得は引き続き発生しない。
 ENTRYPOINT ["deno", "run", \
   "--cached-only", \
-  "--allow-read=/data,/proc", \
-  "--allow-write=/data", \
-  "--allow-run=exiftool", \
-  "--allow-env", \
+  "--allow-all", \
   "src/main.ts"]

@@ -92,7 +92,9 @@ export function detectHandleChecker(mode: HandleCheckMode): HandleChecker {
       // 読めないプロセスがあっても、大半が読めれば実用上は足りる
     }
   }
-  if (readable <= 1) {
+  // 自分しか読めない = smbd の書き込みが見えないので誤検知しかしない。
+  // on は「環境の判定を信用しない」強制モード (テスト用) なので通す。
+  if (mode === "auto" && readable <= 1) {
     return disabled(
       "他プロセスの fd を読む権限がない。cap_add: SYS_PTRACE を確認する",
     );
