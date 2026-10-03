@@ -161,3 +161,40 @@ export function listDirs(root: string): string[] {
 }
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * 中身が未転送のファイル (ガワ) を作る。
+ * `size` が 0 なら 0 バイト、それ以外ならサイズだけ確保した中身ゼロのファイル
+ * (事前確保型の SMB クライアントが作るもの) になる。
+ */
+export async function makeShell(
+  dir: string,
+  name: string,
+  size = 0,
+): Promise<string> {
+  await Deno.mkdir(dir, { recursive: true });
+  const path = join(dir, name);
+  const f = await Deno.open(path, { write: true, create: true });
+  if (size > 0) await f.truncate(size);
+  f.close();
+  return path;
+}
+
+/** ガワに中身を書き込む (後から転送されてくる状況の再現)。サイズは中身に合わせる。 */
+export async function fillShell(shell: string, content: string): Promise<void> {
+  const bytes = await Deno.readFile(content);
+  await Deno.writeFile(shell, bytes);
+}
+
+/** 実行中の console.log の出力を集める。 */
+export async function captureLog(fn: () => Promise<void>): Promise<string[]> {
+  const lines: string[] = [];
+  const orig = console.log;
+  console.log = (...args: unknown[]) => lines.push(args.join(" "));
+  try {
+    await fn();
+  } finally {
+    console.log = orig;
+  }
+  return lines;
+}

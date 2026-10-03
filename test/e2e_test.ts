@@ -12,7 +12,12 @@ import {
 import { join } from "@std/path";
 import { loadConfig } from "../src/config.ts";
 import { detectHandleChecker } from "../src/handles.ts";
-import { isMtimeFresh, StabilityTracker } from "../src/scan.ts";
+import {
+  isMtimeFresh,
+  isUnwrittenAbandoned,
+  isUnwrittenContent,
+  StabilityTracker,
+} from "../src/scan.ts";
 import { ensureDirs, runPass, RunState } from "../src/run.ts";
 
 import {
@@ -23,11 +28,14 @@ import {
 } from "../src/organize.ts";
 import { EXIFTOOL_ARGS, parseExifDate } from "../src/exif.ts";
 import {
+  captureLog,
+  fillShell,
   listDirs,
   listFiles,
   makeGarbage,
   makeJpeg,
   makeMp4,
+  makeShell,
   makeWorkspace,
   sleep,
 } from "./helpers.ts";
@@ -1121,4 +1129,245 @@ Deno.test("転送中: 待機ログは件数が変わらない限り連呼しな�
   }
   const waits = lines.filter((l) => l.includes("転送完了を待機中"));
   assertEquals(waits.length, 1, "同じ待機状況を連呼しない");
+});
+
+// ------------------------------- ガワ (2026-10-03 中身が未転送のファイル)
+// 変更定義書 docs/changes/2026-10-03-unwritten-shell-files.md に対応する。
+// 一部の SMB クライアント (Mac) は全ファイルのガワを先に作り、中身を後から書く。
+
+/** ハンドル検知を有効にし、閉じてからの待ちを 1 秒に縮めた環境。 */
+const shellWorkspace = (overrides: Parameters<typeof makeWorkspace>[0] = {}) =>
+  makeWorkspace({ stableSeconds: 60, closeStableSeconds: 1, ...overrides });
+
+Deno.test("ガワ: 0 バイトのガワは閉じてから待ち時間が過ぎても移動されない", async () => {
+  const ws = await shellWorkspace();
+  const checker = detectHandleChecker("on");
+  const state = new RunState();
+  await makeShell(ws.inbox, "IMG_0001.JPG");
+  await runPass(ws.cfg, state, checker);
+  await sleep(1200);
+  const r = await runPass(ws.cfg, state, checker);
+  assertEquals(
+    r.totals.no_date,
+    0,
+    "v0.4.0 ではここで _no_date に退避されていた",
+  );
+  assertEquals(r.pending, 1);
+  assertEquals(listFiles(ws.root), ["_Inbox/IMG_0001.JPG"]);
+});
+
+Deno.test("ガワ: 事前確保型のガワ (サイズあり・中身がゼロ) も移動されない", async () => {
+  const ws = await shellWorkspace();
+  const checker = detectHandleChecker("on");
+  const state = new RunState();
+  await makeShell(ws.inbox, "IMG_0002.JPG", 5 * 1024 * 1024);
+  await runPass(ws.cfg, state, checker);
+  await sleep(1200);
+  const r = await runPass(ws.cfg, state, checker);
+  assertEquals(r.totals.no_date, 0);
+  assertEquals(r.pending, 1);
+  assertEquals(listFiles(ws.root), ["_Inbox/IMG_0002.JPG"]);
+});
+
+Deno.test("ガワ: 後から中身が書き込まれると通常どおり整理される", async () => {
+  const ws = await shellWorkspace();
+  const checker = detectHandleChecker("on");
+  const state = new RunState();
+  const zero = await makeShell(ws.inbox, "IMG_0003.JPG");
+  const prealloc = await makeShell(ws.inbox, "IMG_0004.JPG", 64 * 1024);
+  await runPass(ws.cfg, state, checker);
+  await sleep(1200);
+  assertEquals((await runPass(ws.cfg, state, checker)).pending, 2);
+
+  // クライアントが順番に中身を書きに来る
+  const src = await makeJpeg(ws.root, "src.jpg", "2026:10:03 09:00:00");
+  await fillShell(zero, src);
+  // 事前確保型は確保したサイズのまま先頭から書き込まれる
+  const f = await Deno.open(prealloc, { write: true });
+  await f.write(await Deno.readFile(src));
+  f.close();
+  await Deno.remove(src);
+
+  await runPass(ws.cfg, state, checker); // 変化を観測
+  await sleep(1200);
+  const done = await runPass(ws.cfg, state, checker);
+  assertEquals(done.totals.archived, 2, "中身が届けば整理される");
+  assertEquals(listFiles(ws.inbox), []);
+});
+
+Deno.test("ガワ: 多数のガワと転送済みファイルが混在すると転送済みだけ整理される", async () => {
+  const ws = await shellWorkspace();
+  const checker = detectHandleChecker("on");
+  const state = new RunState();
+  await makeJpeg(ws.inbox, "DONE1.JPG", "2026:10:03 10:00:00");
+  await makeJpeg(ws.inbox, "DONE2.JPG", "2026:10:03 10:00:01");
+  for (let i = 0; i < 10; i++) {
+    await makeShell(ws.inbox, `SHELL${i}.JPG`, i % 2 === 0 ? 0 : 8192);
+  }
+  await runPass(ws.cfg, state, checker);
+  await sleep(1200);
+  const r = await runPass(ws.cfg, state, checker);
+  assertEquals(r.totals.archived, 2);
+  assertEquals(r.totals.no_date, 0);
+  assertEquals(r.pending, 10);
+  assertEquals(listFiles(ws.inbox).length, 10, "ガワは _Inbox に残る");
+});
+
+Deno.test("ガワ: 待機ログに unwritten= でガワの件数が出る", async () => {
+  const ws = await shellWorkspace();
+  const checker = detectHandleChecker("on");
+  const state = new RunState();
+  await makeShell(ws.inbox, "A.JPG");
+  await makeShell(ws.inbox, "B.JPG", 4096);
+  await runPass(ws.cfg, state, checker);
+  await sleep(1200);
+  const lines = await captureLog(async () => {
+    await runPass(ws.cfg, state, checker);
+  });
+  const wait = lines.find((l) => l.includes("転送完了を待機中"));
+  assert(wait, "待機ログが出ていない");
+  assertStringIncludes(wait, "unwritten=2");
+});
+
+Deno.test("ガワ: 放置時間を過ぎたガワは _Unsorted/_empty に退避される", async () => {
+  // ctime は秒単位に切り捨てられるため、待ちに 1 秒の余裕を持たせる
+  const ws = await shellWorkspace({ unwrittenTimeoutHours: 3 / 3600 });
+  const checker = detectHandleChecker("on");
+  const state = new RunState();
+  await makeShell(ws.inbox, "IMG_0005.JPG");
+  await runPass(ws.cfg, state, checker);
+  await sleep(1200);
+  const early = await runPass(ws.cfg, state, checker);
+  assertEquals(early.totals.empty, 0, "放置時間内は退避しない");
+  await sleep(2200);
+  let late!: Awaited<ReturnType<typeof runPass>>;
+  const lines = await captureLog(async () => {
+    late = await runPass(ws.cfg, state, checker);
+  });
+  assertEquals(late.totals.empty, 1);
+  assertEquals(listFiles(ws.root), ["_Unsorted/_empty/IMG_0005.JPG"]);
+  assert(lines.some((l) => l.includes("WARN 退避 (empty)")), "退避ログが無い");
+  assert(
+    lines.some((l) => l.includes("整理を終了") && l.includes("empty=1")),
+    "集計に empty= が無い",
+  );
+});
+
+Deno.test("ガワ: ハンドル検知が使えない環境でもガワは移動されない", async () => {
+  // フォールバックは安定待ちと mtime 鮮度で判定する。どちらも満たした状態にする
+  const ws = await makeWorkspace({ stableSeconds: 1 });
+  const state = new RunState();
+  await makeShell(ws.inbox, "IMG_0006.JPG");
+  await makeShell(ws.inbox, "IMG_0007.JPG", 1024 * 1024);
+  await runPass(ws.cfg, state); // handles なし
+  await sleep(1200);
+  const r = await runPass(ws.cfg, state);
+  assertEquals(r.totals.no_date, 0);
+  assertEquals(r.pending, 2);
+  assertEquals(listFiles(ws.inbox), ["IMG_0006.JPG", "IMG_0007.JPG"]);
+});
+
+Deno.test("設定: UNWRITTEN_TIMEOUT_HOURS の既定値と検証", () => {
+  const saved = Deno.env.get("UNWRITTEN_TIMEOUT_HOURS");
+  try {
+    Deno.env.delete("UNWRITTEN_TIMEOUT_HOURS");
+    assertEquals(loadConfig().unwrittenTimeoutHours, 24);
+    Deno.env.set("UNWRITTEN_TIMEOUT_HOURS", "0.5");
+    assertEquals(loadConfig().unwrittenTimeoutHours, 0.5);
+    // 0 はガワを即座に退避してしまい、この設定の意味が無くなる
+    for (const bad of ["0", "-1", "abc"]) {
+      Deno.env.set("UNWRITTEN_TIMEOUT_HOURS", bad);
+      assertThrows(() => loadConfig(), Error, "UNWRITTEN_TIMEOUT_HOURS");
+    }
+  } finally {
+    if (saved === undefined) Deno.env.delete("UNWRITTEN_TIMEOUT_HOURS");
+    else Deno.env.set("UNWRITTEN_TIMEOUT_HOURS", saved);
+  }
+});
+
+Deno.test("ガワ判定: 先頭の数バイトだけゼロでその後にデータがあればガワではない", async () => {
+  const dir = await Deno.makeTempDir();
+  const p = join(dir, "x.mts");
+  // M2TS はパケットの先頭 4 バイトがタイムスタンプで、0 になり得る
+  await Deno.writeFile(p, new Uint8Array([0, 0, 0, 0, 0x47, 0x40, 0x00, 0x10]));
+  assertEquals(await isUnwrittenContent(p, 8), false);
+  // 4KB を超えるゼロの後ろにデータがある場合は、先頭 4KB だけで判定する
+  const q = join(dir, "y.bin");
+  const buf = new Uint8Array(8192);
+  buf[5000] = 1;
+  await Deno.writeFile(q, buf);
+  assertEquals(await isUnwrittenContent(q, 8192), true);
+});
+
+Deno.test("ガワ判定: 4KB 未満で中身がすべてゼロならガワ", async () => {
+  const dir = await Deno.makeTempDir();
+  const p = join(dir, "z.jpg");
+  await Deno.writeFile(p, new Uint8Array(100));
+  assertEquals(await isUnwrittenContent(p, 100), true);
+  assertEquals(await isUnwrittenContent(p, 0), true, "0 バイトは読まずにガワ");
+});
+
+Deno.test("ガワ判定: 放置時間の起点は ctime で、取れなければ観測時間を使う", () => {
+  const now = 1_000_000_000_000;
+  const hour = 3_600_000;
+  // ctime が十分古ければ、観測を始めたばかり (再起動直後) でも放置とみなす
+  assert(isUnwrittenAbandoned(now - 25 * hour, 0, 24, now));
+  assert(!isUnwrittenAbandoned(now - 23 * hour, 0, 24, now));
+  // ctime が取れない・未来を指す (時計の異常) ときは観測時間で判定する
+  assert(!isUnwrittenAbandoned(null, 23 * hour, 24, now));
+  assert(isUnwrittenAbandoned(null, 24 * hour, 24, now));
+  assert(!isUnwrittenAbandoned(now + 2 * hour, 0, 24, now));
+  assert(isUnwrittenAbandoned(now + 2 * hour, 24 * hour, 24, now));
+});
+
+Deno.test("ガワ: 観測状態を作り直しても (再起動相当) 放置時間の起点はリセットされない", async () => {
+  const ws = await shellWorkspace({ unwrittenTimeoutHours: 3 / 3600 });
+  const checker = detectHandleChecker("on");
+  await makeShell(ws.inbox, "IMG_0008.JPG");
+  await sleep(3200); // コンテナが止まっている間に放置時間が過ぎた状況
+  const restarted = new RunState();
+  await runPass(ws.cfg, restarted, checker);
+  await sleep(1200); // 閉じてからの待ちだけを満たす (観測は 1.2 秒しかない)
+  const r = await runPass(ws.cfg, restarted, checker);
+  assertEquals(r.totals.empty, 1, "ctime を起点にするので待ち直さない");
+});
+
+Deno.test("ガワ: 一括移行モードではガワを即座に _empty へ退避する", async () => {
+  const ws = await makeWorkspace(); // stableSeconds は 0
+  await makeShell(ws.inbox, "EMPTY.JPG");
+  await makeShell(ws.inbox, "ZEROS.JPG", 4096);
+  await makeGarbage(
+    ws.inbox,
+    "HEADZERO.JPG",
+    "\0\0\0\0これは画像ではありません",
+  );
+  await makeJpeg(ws.inbox, "GOOD.JPG", "2026:10:03 11:00:00");
+  const r = await pass(ws.cfg);
+  assertEquals(r.totals.empty, 2);
+  assertEquals(r.totals.archived, 1);
+  assertEquals(
+    r.totals.no_date,
+    1,
+    "先頭だけゼロのファイルは従来どおり _no_date",
+  );
+  assertEquals(listFiles(ws.unsorted), [
+    "_empty/EMPTY.JPG",
+    "_empty/ZEROS.JPG",
+    "_no_date/HEADZERO.JPG",
+  ]);
+});
+
+Deno.test("ガワ: _empty に同名のファイルがあっても上書きせずに退避する", async () => {
+  const ws = await makeWorkspace();
+  const existing = join(ws.unsorted, "_empty", "IMG_0009.JPG");
+  await Deno.mkdir(join(ws.unsorted, "_empty"), { recursive: true });
+  await Deno.writeTextFile(existing, "既存");
+  await makeShell(ws.inbox, "IMG_0009.JPG");
+  const r = await pass(ws.cfg);
+  assertEquals(r.totals.empty, 1);
+  assertEquals(listFiles(join(ws.unsorted, "_empty")), [
+    "IMG_0009.JPG",
+    "IMG_0009_1.JPG",
+  ]);
+  assertEquals(await Deno.readTextFile(existing), "既存", "既存を上書きしない");
 });
