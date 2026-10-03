@@ -22,14 +22,21 @@ export const zeroTotals = (): Totals => ({
   error: 0,
 });
 
-/** 「転送完了を待機中」の出力抑制。件数が変わったときか、30 秒経過時のみ出す。 */
-let lastPendingCount = -1;
+/**
+ * 「転送完了を待機中」の出力抑制。件数が変わったときか、30 秒経過時のみ出す。
+ *
+ * 件数にはガワの数も含める。待機件数が同じでも、ガワに中身が届き始めたか
+ * (unwritten が減ったか) は転送が進んでいるかの手がかりになるため。
+ * 開いているファイルの数は転送中に絶えず増減するので含めない (連呼になる)。
+ */
+let lastPendingKey = "";
 let lastPendingLoggedAt = 0;
 
-function shouldLogPending(pending: number): boolean {
+function shouldLogPending(pending: number, unwritten: number): boolean {
   const now = Date.now();
-  if (pending !== lastPendingCount || now - lastPendingLoggedAt >= 30_000) {
-    lastPendingCount = pending;
+  const key = `${pending}:${unwritten}`;
+  if (key !== lastPendingKey || now - lastPendingLoggedAt >= 30_000) {
+    lastPendingKey = key;
     lastPendingLoggedAt = now;
     return true;
   }
@@ -126,7 +133,7 @@ export async function runPass(
 
   if (ready.length === 0 && abandoned.length === 0) {
     // 大量投入中は inotify が高頻度で発火するため、同じ内容を連呼しない
-    if (pending > 0 && shouldLogPending(pending)) {
+    if (pending > 0 && shouldLogPending(pending, pendingUnwritten)) {
       // open はクライアントが開いたままのファイル数、unwritten は中身が
       // 未転送のファイル (ガワ) の数。転送が終わらない場合に理由を
       // 切り分けられるよう出しておく
