@@ -13,6 +13,9 @@
      `CLOSE_STABLE_SECONDS` 秒 (既定 30) サイズ・更新時刻が変化していないこと
    - **使えない場合**: サイズ・更新時刻が `STABLE_SECONDS` 秒 (既定 60)
      変化しておらず、更新時刻が直近すぎないこと
+   - どちらの場合も、**中身が届いていないファイル (ガワ)** は待つ。
+     0 バイト、または先頭 4KB がすべてゼロのファイルが該当する
+     (Mac の一部ツールは全ファイルのガワを先に作り、中身を後から書き込む)
 3. exiftool でまとめて撮影日時を読む (`BATCH_SIZE` 件ずつ)
 4. `種別/年/年-月/撮影日時_元のファイル名.拡張子` へ移動 (種別は `Photo` / `Movie`)
 
@@ -34,6 +37,7 @@ INFO 整理を終了 archived=103 duplicate=5 conflict=0 no_date=0 error=0
 | `duplicate` | 既存と内容が完全一致した | `_duplicates` を確認して削除 |
 | `conflict` | 同名だが内容が異なる | **要確認**。下記参照 |
 | `no_date` | 撮影日時が読めなかった | `_no_date` を確認 |
+| `empty` | 中身が届かないまま放置された | `_empty` は確認せず削除してよい |
 | `error` | 移動処理に失敗した | **要確認**。原本は `_Inbox` に残る |
 | `source_left` | 移動先には置けたが原本を消せなかった | **要確認**。下記参照 |
 
@@ -54,6 +58,18 @@ INFO 整理を終了 archived=103 duplicate=5 conflict=0 no_date=0 error=0
 ```bash
 exiftool -DateTimeOriginal="2026:08:19 06:56:54" ファイル名
 ```
+
+### `_empty/`
+
+中身が届かないまま `UNWRITTEN_TIMEOUT_HOURS` (既定 24 時間) 放置されたファイル。
+0 バイト、または先頭 4KB がすべてゼロのもの。転送が中断して
+クライアントが後片付けをしなかった場合に残る。
+
+**対応**: 中身が無いので確認せずに削除してよい。
+写真が必要なら転送元からもう一度コピーする。
+
+一括移行モード (`STABLE_SECONDS=0`) では書き込みが起きない前提のため、
+空のファイルは待たずにここへ退避する。
 
 ### `_duplicates/`
 
@@ -139,7 +155,7 @@ docker compose logs -f
 ### docker run
 
 ```bash
-docker pull ghcr.io/haruka-aisaka/photo-organizer:0.4.0
+docker pull ghcr.io/haruka-aisaka/photo-organizer:0.5.0
 docker rm -f photo-organizer
 # 起動時と同じコマンドで作り直す (タグだけ新しくする)
 ```
@@ -230,7 +246,7 @@ docker run --rm \
   -v /path/to/existing/library:/data/_Inbox:ro \
   -e TZ=Asia/Tokyo \
   -e RUN_ONCE=1 -e DRY_RUN=1 -e STABLE_SECONDS=0 \
-  ghcr.io/haruka-aisaka/photo-organizer:0.4.0
+  ghcr.io/haruka-aisaka/photo-organizer:0.5.0
 ```
 
 > **既存ライブラリは `/data/_Inbox` にマウントすること。**
@@ -272,9 +288,13 @@ find /path/to/your/photos/_Unsorted -type f | head -50
 
 ### `_Inbox` に置いたのに処理されない
 
-- **転送完了待ち**: `転送完了を待機中 pending=N open=M` が出ているなら正常。待つ。
+- **転送完了待ち**: `転送完了を待機中 pending=N open=M unwritten=K` が出ているなら
+  正常。待つ。
   `open` が 1 以上のまま減らない場合は、どこかのクライアント (SMB セッションや
-  同期ソフト) がファイルを開きっぱなしにしている。開いている限り移動しない
+  同期ソフト) がファイルを開きっぱなしにしている。開いている限り移動しない。
+  `unwritten` は中身がまだ届いていないファイル (ガワ) の数。転送が進めば減る。
+  減らないまま転送元のコピーが終わっている場合は、転送が中断している。
+  放置すると 24 時間後に `_Unsorted/_empty/` へ退避される
 - **隠しファイル**: 先頭が `.` のファイルは意図的に無視される
 - **改行を含むファイル名**: 処理できない。エラーログに出力される。リネームする
 - **サブフォルダの奥**: 再帰的に処理されるので階層は問題にならない

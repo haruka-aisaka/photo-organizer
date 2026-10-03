@@ -7,7 +7,7 @@
 # QNAP Container Station で使う場合は docs/setup-qnap.md を参照。
 services:
   photo-organizer:
-    image: ghcr.io/haruka-aisaka/photo-organizer:0.4.0
+    image: ghcr.io/haruka-aisaka/photo-organizer:0.5.0
     container_name: photo-organizer
     restart: unless-stopped
 
@@ -44,6 +44,11 @@ services:
 
       # オープンハンドル検知: auto = 環境から自動判定 / off = 無効。
       HANDLE_CHECK: auto
+
+      # 中身が未転送のファイル (0 バイト・先頭がゼロだけ) を待つ上限 (時間)。
+      # 一部のツールは全ファイルのガワを先に作り、中身を後から書き込むため、
+      # ガワは中身が届くまで待つ。この時間変化しなければ _Unsorted/_empty へ退避。
+      UNWRITTEN_TIMEOUT_HOURS: "24"
 
       # exiftool 1 回の呼び出しで読むファイル数。
       BATCH_SIZE: "200"
