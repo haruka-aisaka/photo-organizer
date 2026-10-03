@@ -30,6 +30,11 @@ export interface Config {
   closeStableSeconds: number;
   /** オープンハンドル検知のモード。 */
   handleCheck: HandleCheckMode;
+  /**
+   * 中身が未転送のファイル (ガワ) が、最後に変化してからこの時間を過ぎても
+   * ガワのままなら、転送の中断で取り残されたとみなして `_empty` へ退避する。
+   */
+  unwrittenTimeoutHours: number;
   /** exiftool 1 回の呼び出しで処理するファイル数。 */
   batchSize: number;
   duplicatePolicy: DuplicatePolicy;
@@ -138,6 +143,15 @@ export function loadConfig(): Config {
     );
   }
 
+  // 0 を許すと、中身を書きに来る前のガワを即座に退避してしまい、
+  // この設定を設けた意味が無くなる (docs/changes/2026-10-03-unwritten-shell-files.md)。
+  const unwrittenTimeoutHours = num("UNWRITTEN_TIMEOUT_HOURS", 24);
+  if (unwrittenTimeoutHours <= 0) {
+    throw new Error(
+      `UNWRITTEN_TIMEOUT_HOURS は 0 より大きい数値である必要があります: ${unwrittenTimeoutHours}`,
+    );
+  }
+
   const handleCheck = str("HANDLE_CHECK", "auto");
   if (handleCheck !== "auto" && handleCheck !== "on" && handleCheck !== "off") {
     throw new Error(
@@ -156,6 +170,7 @@ export function loadConfig(): Config {
     // 0 を許すと安定確認そのものが飛び、開いているファイルまで
     // 即時処理されてしまうため 1 秒を下限にする。
     closeStableSeconds: Math.max(1, num("CLOSE_STABLE_SECONDS", 30)),
+    unwrittenTimeoutHours,
     handleCheck,
     batchSize: Math.max(1, num("BATCH_SIZE", 200)),
     duplicatePolicy: policy,

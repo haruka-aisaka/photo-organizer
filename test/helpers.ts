@@ -29,6 +29,7 @@ export async function makeWorkspace(
     stableSeconds: 0,
     closeStableSeconds: 30,
     handleCheck: "auto",
+    unwrittenTimeoutHours: 24,
     batchSize: 200,
     duplicatePolicy: "quarantine",
     dryRun: false,

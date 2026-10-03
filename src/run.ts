@@ -1,7 +1,11 @@
 import type { Config } from "./config.ts";
 import { readBatch } from "./exif.ts";
 import type { HandleChecker } from "./handles.ts";
-import { ensureDirWithMode, organizeOne } from "./organize.ts";
+import {
+  ensureDirWithMode,
+  organizeOne,
+  quarantineUnwritten,
+} from "./organize.ts";
 import type { Action, Outcome } from "./organize.ts";
 import { EmptyDirReaper, scanInbox, StabilityTracker } from "./scan.ts";
 import { log } from "./log.ts";
@@ -14,6 +18,7 @@ export const zeroTotals = (): Totals => ({
   duplicate: 0,
   conflict: 0,
   no_date: 0,
+  empty: 0,
   error: 0,
 });
 
@@ -92,9 +97,12 @@ export async function runPass(
   shouldStop: () => boolean = () => false,
 ): Promise<PassResult> {
   const scanned = await scanInbox(cfg, state.tracker, handles);
-  const { pending, pendingOpen, ignored } = scanned;
-  const stuck = scanned.ready.filter((p) => state.stuckSources.has(p));
+  const { pending, pendingOpen, pendingUnwritten, ignored } = scanned;
+  const stuck = [...scanned.ready, ...scanned.abandoned].filter((p) =>
+    state.stuckSources.has(p)
+  );
   const ready = scanned.ready.filter((p) => !state.stuckSources.has(p));
+  const abandoned = scanned.abandoned.filter((p) => !state.stuckSources.has(p));
   if (stuck.length > 0) {
     log.error("原本を削除できなかったファイルを処理対象から外している", {
       count: stuck.length,
@@ -116,23 +124,75 @@ export async function runPass(
     if (removed > 0) log.info("空フォルダを削除", { count: removed });
   };
 
-  if (ready.length === 0) {
+  if (ready.length === 0 && abandoned.length === 0) {
     // 大量投入中は inotify が高頻度で発火するため、同じ内容を連呼しない
     if (pending > 0 && shouldLogPending(pending)) {
-      // open はクライアントが開いたままのファイル数。
-      // 転送が終わらない場合に理由を切り分けられるよう出しておく
-      log.info("転送完了を待機中", { pending, open: pendingOpen, ignored });
+      // open はクライアントが開いたままのファイル数、unwritten は中身が
+      // 未転送のファイル (ガワ) の数。転送が終わらない場合に理由を
+      // 切り分けられるよう出しておく
+      log.info("転送完了を待機中", {
+        pending,
+        open: pendingOpen,
+        unwritten: pendingUnwritten,
+        ignored,
+      });
     }
     await sweepEmptyDirs();
     return { totals, pending, actions };
   }
 
   log.info("整理を開始", {
-    files: ready.length,
+    files: ready.length + abandoned.length,
     pending,
     ignored,
     dryRun: cfg.dryRun,
   });
+
+  /** 1 件分の結果を集計し、ログに出す。 */
+  const record = (action: Action): void => {
+    totals[action.outcome]++;
+    actions.push(action);
+    if (action.outcome === "source_left") {
+      state.stuckSources.add(action.source);
+    }
+    const fields = {
+      source: action.source,
+      destination: action.destination ?? undefined,
+      detail: action.detail,
+    };
+    // 退避とエラーは件数に関わらず必ず出す。見逃すと写真が行方不明になる。
+    if (action.outcome === "error") log.error("整理に失敗", fields);
+    else if (action.outcome === "source_left") {
+      log.error("移動先には置けたが原本が残っている", fields);
+    } else if (action.outcome !== "archived") {
+      log.warn(`退避 (${action.outcome})`, fields);
+    } else if (cfg.logEach) {
+      log.info(cfg.dryRun ? "整理予定" : "整理完了", fields);
+    } else if (totals.archived % 500 === 0) {
+      log.info("進捗", { archived: totals.archived, total: ready.length });
+    }
+  };
+
+  /** 例外を「エラー」の結果に変える。移動に失敗しても原本は消さず、次回再試行される。 */
+  const attempt = async (
+    source: string,
+    run: () => Promise<Action>,
+  ): Promise<Action> => {
+    try {
+      return await run();
+    } catch (e) {
+      return { source, outcome: "error", destination: null, detail: String(e) };
+    }
+  };
+
+  // 取り残されたガワは中身が無いので exiftool に通さず退避する
+  for (const path of abandoned) {
+    if (shouldStop()) {
+      log.info("停止要求により整理を中断", { processed: actions.length });
+      return { totals, pending, actions };
+    }
+    record(await attempt(path, () => quarantineUnwritten(cfg, path)));
+  }
 
   // dry-run では実際に移動しないため、この巡回で割り当てた移動先を記録して
   // 2 件目以降の衝突を検出する。記録しないと事前確認が空振りする。
@@ -147,39 +207,9 @@ export async function runPass(
         log.info("停止要求により整理を中断", { processed: actions.length });
         return { totals, pending, actions };
       }
-      let action: Action;
-      try {
-        action = await organizeOne(cfg, result, reserved);
-      } catch (e) {
-        // 移動に失敗しても原本は消さない。次回の巡回で再試行される。
-        action = {
-          source: result.path,
-          outcome: "error",
-          destination: null,
-          detail: String(e),
-        };
-      }
-      totals[action.outcome]++;
-      actions.push(action);
-      if (action.outcome === "source_left") {
-        state.stuckSources.add(action.source);
-      }
-      const fields = {
-        source: action.source,
-        destination: action.destination ?? undefined,
-        detail: action.detail,
-      };
-      // 退避とエラーは件数に関わらず必ず出す。見逃すと写真が行方不明になる。
-      if (action.outcome === "error") log.error("整理に失敗", fields);
-      else if (action.outcome === "source_left") {
-        log.error("移動先には置けたが原本が残っている", fields);
-      } else if (action.outcome !== "archived") {
-        log.warn(`退避 (${action.outcome})`, fields);
-      } else if (cfg.logEach) {
-        log.info(cfg.dryRun ? "整理予定" : "整理完了", fields);
-      } else if (totals.archived % 500 === 0) {
-        log.info("進捗", { archived: totals.archived, total: ready.length });
-      }
+      record(
+        await attempt(result.path, () => organizeOne(cfg, result, reserved)),
+      );
     }
   }
 

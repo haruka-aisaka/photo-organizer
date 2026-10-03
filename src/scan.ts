@@ -2,6 +2,7 @@ import { join } from "@std/path";
 import type { Config } from "./config.ts";
 import { fileKey, type HandleChecker } from "./handles.ts";
 import { log } from "./log.ts";
+import { readFull } from "./organize.ts";
 
 /**
  * 無視するファイル・フォルダ名。
@@ -36,6 +37,12 @@ interface Seen {
    * ハンドル検知が使えない環境では常に undefined。
    */
   lastOpenAt?: number;
+  /**
+   * このサイズ・mtime の状態でガワ (中身が未転送) だったか。
+   * 未判定なら undefined。サイズか mtime が変われば記録ごと作り直されるので、
+   * 中身が書き込まれれば自然に判定し直しになる。
+   */
+  unwritten?: boolean;
 }
 
 /**
@@ -97,6 +104,30 @@ export class StabilityTracker {
     return prev.observations >= 2 && now - prev.seenAt >= stableSeconds * 1000;
   }
 
+  /**
+   * ガワかどうかを返す。判定済みなら記録を使い、未判定なら `probe` で調べて記録する。
+   *
+   * ガワは数時間待たされることがあり、巡回のたびに先頭を読み直すと
+   * 大量のガワがある間ずっと無駄な読み込みが続くため、状態が変わるまで覚えておく。
+   * `check` を呼んだ後に使うこと (記録が無ければ調べるだけで覚えない)。
+   */
+  async unwritten(
+    path: string,
+    probe: () => Promise<boolean>,
+  ): Promise<boolean> {
+    const seen = this.#seen.get(path);
+    if (seen?.unwritten !== undefined) return seen.unwritten;
+    const result = await probe();
+    if (seen) seen.unwritten = result;
+    return result;
+  }
+
+  /** 今のサイズ・mtime を最初に観測してからの経過時間 (ミリ秒)。 */
+  observedMs(path: string): number {
+    const seen = this.#seen.get(path);
+    return seen ? monotonicMs() - seen.seenAt : 0;
+  }
+
   /** 既に存在しないファイルの記録を捨て、メモリの肥大化を防ぐ。 */
   prune(alive: Set<string>): void {
     for (const key of this.#seen.keys()) {
@@ -112,8 +143,73 @@ export interface ScanResult {
   pending: number;
   /** pending のうち、クライアントが開いたままのファイルの数。 */
   pendingOpen: number;
+  /** pending のうち、中身が未転送のファイル (ガワ) の数。 */
+  pendingUnwritten: number;
+  /**
+   * ガワのまま `UNWRITTEN_TIMEOUT_HOURS` を過ぎたファイル。
+   * 転送の中断で取り残されたとみなし、exiftool を通さず `_empty` へ退避する。
+   */
+  abandoned: string[];
   /** 走査中に無視した名前の数。 */
   ignored: number;
+}
+
+/**
+ * 先頭のこの長さがすべてゼロなら、中身が未転送のファイル (ガワ) とみなす。
+ *
+ * 一部の SMB クライアント (Mac) は、転送予定の全ファイルのガワを先に作り、
+ * 中身を後から書き込む。ガワには 0 バイトのものと、サイズだけ確保されて
+ * 中身がゼロのもの (事前確保型) がある。写真・動画の形式は必ず先頭に
+ * ヘッダを持つため、先頭がゼロだけの写真・動画は存在しない。
+ * 先頭数バイトだけがゼロの形式 (M2TS のタイムスタンプ等) はあり得るため、
+ * 判定は 4KB 全体で行う。
+ */
+const UNWRITTEN_HEAD_BYTES = 4096;
+
+/** 中身が未転送のファイル (ガワ) か。読めなかった場合は false (通常の処理に任せる)。 */
+export async function isUnwrittenContent(
+  path: string,
+  size: number,
+): Promise<boolean> {
+  if (size === 0) return true;
+  let file: Deno.FsFile;
+  try {
+    file = await Deno.open(path, { read: true });
+  } catch {
+    // 読めないファイルは exiftool も読めない。ここで待たせても解決しないので、
+    // 従来どおり整理の経路でエラーとして記録させる
+    return false;
+  }
+  try {
+    const buf = new Uint8Array(Math.min(size, UNWRITTEN_HEAD_BYTES));
+    const n = await readFull(file, buf);
+    return buf.subarray(0, n).every((b) => b === 0);
+  } finally {
+    file.close();
+  }
+}
+
+/**
+ * ガワのまま放置されたとみなす時間を過ぎたか。
+ *
+ * 起点はファイルが最後に変化した時刻 (ctime)。ctime はクライアントから
+ * 書き換えられず、コンテナを再起動しても失われないため、再起動のたびに
+ * 待ち時間が延びることがない。ctime が取れない、または未来を指す
+ * (時計の異常) 場合は、この状態を観測し続けた時間 (単調時計) で判定する。
+ */
+export function isUnwrittenAbandoned(
+  ctimeMs: number | null,
+  observedMs: number,
+  timeoutHours: number,
+  nowMs = Date.now(),
+): boolean {
+  const timeoutMs = timeoutHours * 3_600_000;
+  if (
+    ctimeMs !== null && ctimeMs > 0 && ctimeMs <= nowMs + FUTURE_TOLERANCE_MS
+  ) {
+    return nowMs - ctimeMs >= timeoutMs;
+  }
+  return observedMs >= timeoutMs;
 }
 
 /**
@@ -151,6 +247,8 @@ interface Candidate {
   path: string;
   size: number;
   mtimeMs: number;
+  /** ガワの放置時間の起点。取れない環境では null。 */
+  ctimeMs: number | null;
   /** オープンハンドルとの突合に使う dev:inode。 */
   key: string;
 }
@@ -210,6 +308,7 @@ export async function scanInbox(
         path,
         size: stat.size,
         mtimeMs: stat.mtime?.getTime() ?? 0,
+        ctimeMs: stat.ctime?.getTime() ?? null,
         key: fileKey(stat.dev, stat.ino),
       });
     }
@@ -228,8 +327,10 @@ export async function scanInbox(
     : null;
 
   const ready: string[] = [];
+  const abandoned: string[] = [];
   let pending = 0;
   let pendingOpen = 0;
+  let pendingUnwritten = 0;
   for (const c of candidates) {
     const isOpen = openSet?.has(c.key);
     if (isOpen) pendingOpen++;
@@ -250,11 +351,48 @@ export async function scanInbox(
     // ハンドル検知が使えないときだけ mtime の鮮度も見る
     const fresh = !immediate && openSet === null &&
       isMtimeFresh(c.mtimeMs, cfg.stableSeconds);
-    if (stable && !fresh) ready.push(c.path);
-    else pending++;
+    if (!stable || fresh) {
+      pending++;
+      // 0 バイトは読まずに分かるので、安定前でもガワとして数える
+      if (c.size === 0) pendingUnwritten++;
+      continue;
+    }
+
+    // 閉じて安定したファイルだけ先頭を読む。転送中のファイルを開くと
+    // クライアントのロック (oplock) を解除させ、転送を遅くするおそれがあるため。
+    const unwritten = await tracker.unwritten(
+      c.path,
+      () => isUnwrittenContent(c.path, c.size),
+    );
+    if (!unwritten) {
+      ready.push(c.path);
+      continue;
+    }
+    // 一括移行モードは書き込みが起きない前提なので、ガワは本当に空のファイル
+    if (
+      immediate ||
+      isUnwrittenAbandoned(
+        c.ctimeMs,
+        tracker.observedMs(c.path),
+        cfg.unwrittenTimeoutHours,
+      )
+    ) {
+      abandoned.push(c.path);
+      continue;
+    }
+    // 中身が後から書き込まれるのを待つ (docs/changes/2026-10-03-unwritten-shell-files.md)
+    pending++;
+    pendingUnwritten++;
   }
 
-  return { ready, pending, pendingOpen, ignored };
+  return {
+    ready,
+    pending,
+    pendingOpen,
+    pendingUnwritten,
+    abandoned,
+    ignored,
+  };
 }
 
 /**

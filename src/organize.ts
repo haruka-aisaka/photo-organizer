@@ -9,6 +9,7 @@ export type Outcome =
   | "duplicate" /** 移動先に同名かつ内容も同一のファイルが既にあった */
   | "conflict" /** 移動先に同名だが内容が異なるファイルがあった */
   | "no_date" /** 撮影日時を読み取れなかった */
+  | "empty" /** 中身が未転送のまま (ガワ) 取り残された */
   | "error"; /** 移動処理そのものが失敗した */
 
 export interface Action {
@@ -133,7 +134,7 @@ async function lstatOrNull(path: string): Promise<Deno.FileInfo | null> {
  * ネットワークマウント上では実際に起きる。読み切らずに比較すると
  * 内容が同一でも「相違」と誤判定してしまう。
  */
-async function readFull(
+export async function readFull(
   file: Deno.FsFile,
   buf: Uint8Array,
 ): Promise<number> {
@@ -326,6 +327,19 @@ async function quarantine(
     };
   }
   return { source: src, outcome, destination: dst, detail };
+}
+
+/**
+ * 中身が未転送のまま取り残されたファイル (ガワ) を `_Unsorted/_empty` へ退避する。
+ *
+ * exiftool に渡しても日時は読めないが、`_no_date` (日時を読めなかった実ファイル。
+ * 中身の確認が要る) と混ぜると、確認せずに消してよいものの区別がつかなくなる。
+ */
+export async function quarantineUnwritten(
+  cfg: Config,
+  src: string,
+): Promise<Action> {
+  return await quarantine(cfg, src, "_empty", "empty", "中身が未転送のまま");
 }
 
 /**
