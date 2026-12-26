@@ -47,12 +47,15 @@ import {
   makeShell,
   makeTiffRaw,
   makeWorkspace,
+  MPF_BASE,
+  mpfSegment,
   preallocateTo,
   sleep,
   tiffBytes,
   truncateTo,
   u16,
   u32,
+  withMpf,
 } from "./helpers.ts";
 
 const pass = (
@@ -1509,6 +1512,36 @@ Deno.test("途中: 残りが書かれると完全な内容で整理される", a
   assert(same(await Deno.readFile(join(ws.root, movie)), fullMp4));
 });
 
+Deno.test("途中: 後ろのプレビュー (MPF) だけが欠けた JPEG も待ち、届けば整理される", async () => {
+  // Sony の JPEG の末尾 1% だけが欠けた状態。本画像の EOI は届いている
+  const ws = await quickWorkspace();
+  const checker = detectHandleChecker("on");
+  const state = new RunState();
+  const cut = await makeLargeJpeg(ws.inbox, "CUT.JPG", DATE, 200_000);
+  const main = await Deno.readFile(cut);
+  const { bytes, mainEnd } = withMpf(main, [main]);
+  await Deno.writeFile(cut, bytes.subarray(0, Math.floor(bytes.length * 0.99)));
+  // 編集ソフトがプレビューを落とし、索引だけ残したもの
+  const edited = join(ws.inbox, "EDIT.JPG");
+  await Deno.writeFile(edited, bytes.subarray(0, mainEnd));
+  await runPass(ws.cfg, state, checker);
+  await settle();
+  const r = await runPass(ws.cfg, state, checker);
+  assertEquals(listFiles(ws.root), [
+    "Photo/2026/2026-12/20261226_100000_EDIT.jpg",
+    "_Inbox/CUT.JPG",
+  ]);
+  assertEquals(r.pending, 1);
+
+  await Deno.writeFile(cut, bytes);
+  await runPass(ws.cfg, state, checker);
+  await settle();
+  const done = await runPass(ws.cfg, state, checker);
+  assertEquals(done.totals.archived, 1);
+  const photo = join(ws.root, "Photo/2026/2026-12/20261226_100000_CUT.jpg");
+  assertEquals((await Deno.stat(photo)).size, bytes.length);
+});
+
 Deno.test("途中: 警告は 1 回だけで、待機ログに incomplete= が出る", async () => {
   const ws = await quickWorkspace();
   const checker = detectHandleChecker("on");
@@ -1702,6 +1735,91 @@ Deno.test("途中判定: JPEG は本体の EOI だけを終わりとみなす", 
     await inspect(SOI, SOS, filler(straddle), EOI, filler(500_000)),
     "complete",
   );
+});
+
+Deno.test("途中判定: MPF が指す後ろの画像まで届いているかを確かめる", async () => {
+  const jpeg = concat(SOI, APP1, SOS, filler(1000), EOI);
+  // プレビューも自分のサムネイルと EOI を持つ
+  const preview = concat(SOI, APP1, SOS, filler(100_000), EOI);
+  for (const le of [true, false]) {
+    const { bytes, mainEnd } = withMpf(jpeg, [preview, preview], { le });
+    const second = mainEnd + 10 + preview.length;
+    assertEquals(await inspect(bytes), "complete");
+    assertEquals(await inspect(bytes, filler(5000)), "complete", "後続データ");
+    for (
+      const [keep, what] of [
+        [bytes.length - 1, "最後の 1 バイトが無い"],
+        [bytes.length - 1000, "2 枚目の後半が無い"],
+        [second, "2 枚目が丸ごと無い"],
+        [mainEnd + 5000, "1 枚目の途中"],
+        [mainEnd + 11, "1 枚目の先頭 1 バイトだけ"],
+        [mainEnd + 5, "詰め物の途中"],
+      ] as const
+    ) {
+      assertEquals(await inspect(bytes.subarray(0, keep)), "incomplete", what);
+    }
+    assertEquals(
+      await inspect(bytes.subarray(0, mainEnd)),
+      "complete",
+      "編集ソフトが後ろの画像を落とし、本画像の EOI で終わる",
+    );
+    assertEquals(
+      await inspect(bytes.subarray(0, mainEnd - 1)),
+      "incomplete",
+      "本画像の EOI の途中",
+    );
+  }
+});
+
+Deno.test("途中判定: 壊れた MPF や実際と合わない MPF では止めない", async () => {
+  const withSegment = (segment: Uint8Array) =>
+    concat(SOI, segment, APP1, SOS, filler(1000), EOI, filler(500));
+  const plain = withSegment(new Uint8Array(0)).length - 500;
+  const FAR = 1_000_000;
+  const beyond = { size: 5000, at: FAR };
+  const main = { size: plain + mpfSegment([beyond, beyond]).length, at: 0 };
+
+  // 索引が正しければ止める。以下の「止めない」が、別の理由で
+  // 素通りしているのではないことの裏付け
+  assertEquals(
+    await inspect(withSegment(mpfSegment([main, beyond]))),
+    "incomplete",
+  );
+
+  const cases: [string, Uint8Array][] = [
+    ["大きさ 0", mpfSegment([main, { size: 0, at: FAR }])],
+    ["位置が負", mpfSegment([main, { size: 5000, at: 0xfffffff0 }])],
+    ["大きさが負", mpfSegment([main, { size: 0xfffffff0, at: 1200 }])],
+    ["2 枚目の位置が 0", mpfSegment([main, { size: FAR, at: 0 }])],
+    ["件数が多すぎる", mpfSegment([main, beyond], { count: 5000 })],
+    ["件数が 0", mpfSegment([main, beyond], { count: 0 })],
+    ["位置の先が画像ではない", mpfSegment([main, { size: FAR, at: 1200 }])],
+    // 編集で本画像の大きさが変わり、索引が古いまま残った
+    ["本画像の大きさが違う", mpfSegment([{ size: 700, at: 0 }, beyond])],
+    ["本画像がファイルより大きい", mpfSegment([{ size: FAR, at: 0 }, beyond])],
+  ];
+  const broken = (at: number, ...values: number[]) => {
+    const s = mpfSegment([main, beyond]);
+    s.set(values, at);
+    return s;
+  };
+  cases.push(
+    ["バイト順が不明", broken(MPF_BASE, 0x58, 0x58)],
+    ["TIFF の印が違う", broken(MPF_BASE + 2, 0)],
+    ["IFD の位置が外", broken(MPF_BASE + 4, 0xff, 0xff)],
+    ["項目数が多すぎる", broken(MPF_BASE + 8, 0xff, 0xff)],
+    ["索引の位置が外", broken(MPF_BASE + 10 + 24 + 8, 0xff, 0xff)],
+    [
+      "MPF の途中で終わる APP2",
+      concat(new Uint8Array([0xff, 0xe2]), u16(2 + 7), ascii("MPF\0II*")),
+    ],
+  );
+  for (const [what, segment] of cases) {
+    const bytes = withSegment(segment);
+    assertEquals(await inspect(bytes), "complete", what);
+    // 索引を読めなくても、末尾のゼロの確認は今までどおり働く
+    assertEquals(await inspect(bytes, zeros(70_000)), "zero_tail", what);
+  }
 });
 
 Deno.test("途中判定: ISO BMFF の箱を終わりまでたどる", async () => {

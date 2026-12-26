@@ -100,6 +100,7 @@ function hasEoi(buf: Uint8Array): boolean {
  */
 async function checkJpeg(r: Reader): Promise<Problem> {
   const missing = "JPEG の終わりの印 (EOI) が無い";
+  let mpf: Mpf | null = null;
   let pos = 2;
   for (let i = 0; i < MAX_STEPS; i++) {
     const head = await r.read(pos, 4);
@@ -137,9 +138,113 @@ async function checkJpeg(r: Reader): Promise<Problem> {
     }
     pos += 2 + length;
     if (pos > r.size) return missing;
-    if (marker === 0xda) return await findEoi(r, pos) ? null : missing;
+    if (marker === 0xe2 && mpf === null) {
+      // pos は次のマーカーまで進んでいる。長さの欄は自分自身の 2 バイトを含む
+      const payload = length - 2;
+      mpf = await readMpf(r, pos - payload, payload);
+    }
+    if (marker === 0xda) {
+      if (!await findEoi(r, pos)) return missing;
+      return mpf === null ? null : await checkMpf(r, mpf, pos);
+    }
   }
   return null;
+}
+
+interface MpfImage {
+  /** ファイルの先頭からの位置。 */
+  start: number;
+  size: number;
+}
+
+/** MPF (Multi-Picture Format) の索引。本画像の後ろに付く画像の位置を持つ。 */
+interface Mpf {
+  /** 本画像の大きさ。読み方に確信が持てなければ 0。 */
+  mainSize: number;
+  /** 後ろに付く画像。読み方に確信が持てないものは含めない。 */
+  others: MpfImage[];
+}
+
+const MP_ENTRY_BYTES = 16;
+
+/** APP2 の中身 (`at` から `length` バイト) を MPF として読む。違えば null。 */
+async function readMpf(
+  r: Reader,
+  at: number,
+  length: number,
+): Promise<Mpf | null> {
+  // APP2 には大きな ICC プロファイルも入るため、識別子を見てから残りを読む
+  if (latin1(await r.read(at, 4)) !== "MPF\0") return null;
+  const base = at + 4; // 索引の中の位置は、すべてここからの相対
+  const tiff = await r.read(base, length - 4);
+  if (!isTiff(tiff)) return null;
+  const le = tiff[0] === 0x49;
+  const view = viewOf(tiff);
+  const ifd = view.getUint32(4, le);
+  if (ifd < 8 || ifd + 2 > tiff.length) return null;
+  const fields = view.getUint16(ifd, le);
+  if (ifd + 2 + fields * 12 > tiff.length) return null;
+
+  let count = 0;
+  let table = { at: 0, bytes: 0 };
+  for (let i = 0; i < fields; i++) {
+    const e = ifd + 2 + i * 12;
+    const tag = view.getUint16(e, le);
+    const n = view.getUint32(e + 4, le);
+    const value = view.getUint32(e + 8, le);
+    if (tag === 0xb001) count = value;
+    if (tag === 0xb002) table = { at: value, bytes: n };
+  }
+  // 件数と表の長さが食い違う、または表が APP2 に収まらないなら読み方が違う
+  if (count < 2 || table.bytes !== count * MP_ENTRY_BYTES) return null;
+  if (table.at < 8 || table.at + table.bytes > tiff.length) return null;
+
+  const mpf: Mpf = { mainSize: 0, others: [] };
+  for (let i = 0; i < count; i++) {
+    const e = table.at + i * MP_ENTRY_BYTES;
+    const size = view.getUint32(e + 4, le);
+    const offset = view.getUint32(e + 8, le);
+    // 符号付きで負になる値は、JPEG の大きさや位置としてあり得ない
+    if (size === 0 || size > 0x7fffffff || offset > 0x7fffffff) continue;
+    if (i === 0) {
+      if (offset === 0) mpf.mainSize = size;
+    } else if (offset !== 0) {
+      mpf.others.push({ start: base + offset, size });
+    }
+  }
+  return mpf;
+}
+
+/**
+ * 本画像の後ろに付く画像 (プレビュー等) が、終わりまで届いているか。
+ * `scanStart` は本画像の画像データの先頭。
+ *
+ * 編集ソフトが後ろの画像を落としたり本画像を書き直したりして、索引だけが
+ * 古いまま残ることがある。範囲がファイルを超えているだけでは決めず、
+ * 索引が今の中身と合っていることを確かめてから「届いていない」とする。
+ */
+async function checkMpf(
+  r: Reader,
+  { mainSize, others }: Mpf,
+  scanStart: number,
+): Promise<Problem> {
+  const images = others.filter((o) => o.start > scanStart);
+  if (!images.some((o) => o.start + o.size > r.size)) return null;
+  const cut = "JPEG の後ろに付く画像 (MPF) がファイルの終わりを超えている";
+
+  // 画像データの中に SOI は現れないため、索引の位置に SOI があれば、
+  // 本画像の後ろに索引どおりの画像が届き始めている
+  const arrived = images.filter((o) => o.start < r.size);
+  for (const { start } of arrived) {
+    const soi = await r.read(start, 2);
+    if (soi[0] !== 0xff || (soi.length > 1 && soi[1] !== 0xd8)) return null;
+  }
+  if (arrived.length > 0) return cut;
+
+  // 後ろの画像がまだ 1 枚も始まっていない。本画像の EOI でちょうど終わるなら、
+  // 後ろの画像を落とした正常なファイルとみなす
+  if (mainSize <= scanStart || mainSize >= r.size) return null;
+  return hasEoi(await r.read(mainSize - 2, 2)) ? cut : null;
 }
 
 /** SOS より後ろに EOI があるか。上限まで探しても決まらなければ「ある」とする。 */

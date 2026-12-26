@@ -242,6 +242,87 @@ export async function makeLargeJpeg(
   return path;
 }
 
+/** MPF の索引に載せる 1 枚分。`at` は MPF の TIFF ヘッダからの相対位置。 */
+export interface MpEntry {
+  size: number;
+  at: number;
+}
+
+/** MPF の APP2 の先頭から、位置の基準になる TIFF ヘッダまでの長さ。 */
+export const MPF_BASE = 8;
+
+/** 後ろに付く画像の索引 (MPF) を持つ APP2。`count` は索引が名乗る枚数。 */
+export function mpfSegment(
+  entries: MpEntry[],
+  { le = true, count = entries.length } = {},
+): Uint8Array<ArrayBuffer> {
+  const ENTRIES_AT = 50;
+  const tiff = new Uint8Array(ENTRIES_AT + entries.length * 16);
+  const v = new DataView(tiff.buffer);
+  const field = (
+    i: number,
+    tag: number,
+    type: number,
+    n: number,
+    x: number,
+  ) => {
+    const at = 10 + i * 12;
+    v.setUint16(at, tag, le);
+    v.setUint16(at + 2, type, le);
+    v.setUint32(at + 4, n, le);
+    v.setUint32(at + 8, x, le);
+  };
+  tiff.set(ascii(le ? "II" : "MM"));
+  v.setUint16(2, 42, le);
+  v.setUint32(4, 8, le);
+  v.setUint16(8, 3, le);
+  field(0, 0xb000, 7, 4, 0);
+  tiff.set(ascii("0100"), 18);
+  field(1, 0xb001, 4, 1, count);
+  field(2, 0xb002, 7, count * 16, ENTRIES_AT);
+  entries.forEach(({ size, at }, i) => {
+    v.setUint32(ENTRIES_AT + i * 16 + 4, size, le);
+    v.setUint32(ENTRIES_AT + i * 16 + 8, at, le);
+  });
+  return concat(
+    new Uint8Array([0xff, 0xe2]),
+    u16(2 + 4 + tiff.length),
+    ascii("MPF\0"),
+    tiff,
+  );
+}
+
+/**
+ * JPEG の SOI の直後に MPF を差し込み、後ろにプレビュー画像を付ける。
+ * カメラと同じく、本画像とプレビューの間に詰め物を挟む。
+ */
+export function withMpf(
+  jpeg: Uint8Array,
+  previews: Uint8Array[],
+  { le = true, padding = 10 } = {},
+): { bytes: Uint8Array<ArrayBuffer>; mainEnd: number } {
+  const segmentLength = mpfSegment(
+    Array.from({ length: previews.length + 1 }, () => ({ size: 0, at: 0 })),
+  ).length;
+  const mainEnd = jpeg.length + segmentLength;
+  const entries: MpEntry[] = [{ size: mainEnd, at: 0 }];
+  const tail: Uint8Array[] = [];
+  let at = mainEnd;
+  for (const p of previews) {
+    at += padding;
+    entries.push({ size: p.length, at: at - 2 - MPF_BASE });
+    tail.push(new Uint8Array(padding), p);
+    at += p.length;
+  }
+  const bytes = concat(
+    jpeg.subarray(0, 2),
+    mpfSegment(entries, { le }),
+    jpeg.subarray(2),
+    ...tail,
+  );
+  return { bytes, mainEnd };
+}
+
 /** 末尾の mdat を `extra` だけ増やした MP4 を作る (moov は先頭側)。 */
 export async function makeLargeMp4(
   dir: string,
