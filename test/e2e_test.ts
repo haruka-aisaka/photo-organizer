@@ -27,17 +27,32 @@ import {
   targetRelPath,
 } from "../src/organize.ts";
 import { EXIFTOOL_ARGS, parseExifDate } from "../src/exif.ts";
+import { inspectIntegrity } from "../src/integrity.ts";
 import {
+  ascii,
+  box,
   captureLog,
+  concat,
+  filler,
   fillShell,
   listDirs,
   listFiles,
   makeGarbage,
+  makeHeic,
   makeJpeg,
+  makeLargeJpeg,
+  makeLargeMp4,
   makeMp4,
+  makeRaf,
   makeShell,
+  makeTiffRaw,
   makeWorkspace,
+  preallocateTo,
   sleep,
+  tiffBytes,
+  truncateTo,
+  u16,
+  u32,
 } from "./helpers.ts";
 
 const pass = (
@@ -753,13 +768,13 @@ Deno.test("異常系: 同サイズで内容が異なる場合も _conflicts へ�
   // ここが誤ると DUPLICATE_POLICY=delete で唯一の原本が消える。
   await makeJpeg(join(ws.inbox, "a"), "DSC01234.JPG", "2026:08:22 14:30:15");
   await makeJpeg(join(ws.inbox, "b"), "DSC01234.JPG", "2026:08:22 14:30:15");
-  // b の末尾 1 バイトだけを書き換える (サイズは同じ)
+  // b の画像データの最後の 1 バイトだけを書き換える (サイズは同じ)。
+  // 末尾の EOI を壊すと、内容の相違ではなく途中までのファイルになってしまう
   const bPath = join(ws.inbox, "b/DSC01234.JPG");
-  const size = (await Deno.stat(bPath)).size;
-  const f = await Deno.open(bPath, { write: true });
-  await f.seek(size - 1, Deno.SeekMode.Start);
-  await f.write(new Uint8Array([0x00]));
-  f.close();
+  const bytes = await Deno.readFile(bPath);
+  const size = bytes.length;
+  bytes[size - 3] ^= 1;
+  await Deno.writeFile(bPath, bytes);
   assertEquals((await Deno.stat(bPath)).size, size, "サイズは変わらないこと");
 
   const { totals } = await pass(ws.cfg);
@@ -1370,4 +1385,454 @@ Deno.test("ガワ: _empty に同名のファイルがあっても上書きせず
     "IMG_0009_1.JPG",
   ]);
   assertEquals(await Deno.readTextFile(existing), "既存", "既存を上書きしない");
+});
+
+// ------------------------- 途中までのファイル (2026-12-26 構造による判定)
+// 変更定義書 docs/changes/2026-12-26-incomplete-files.md に対応する。
+
+const DATE = "2026:12:26 10:00:00";
+
+/** 閉じてからの待ちを 0.3 秒に縮めた環境と、それを過ぎるまでの待ち。 */
+const quickWorkspace = (overrides: Parameters<typeof makeWorkspace>[0] = {}) =>
+  shellWorkspace({ closeStableSeconds: 0.3, ...overrides });
+const settle = () => sleep(400);
+
+Deno.test("途中: 途中で切れたファイルは待ち時間を過ぎても整理されない", async () => {
+  const ws = await quickWorkspace();
+  const checker = detectHandleChecker("on");
+  const state = new RunState();
+  const { inbox } = ws;
+  await truncateTo(await makeLargeJpeg(inbox, "A.JPG", DATE, 200_000), 90_000);
+  await truncateTo(await makeLargeMp4(inbox, "B.MP4", DATE, 200_000), 90_000);
+  await truncateTo(await makeRaf(inbox, "C.RAF", DATE), 50_000);
+  await truncateTo(await makeTiffRaw(inbox, "D.ARW", DATE), 50_000);
+  await truncateTo(await makeHeic(inbox, "E.HEIC", DATE, 100_000), 50_000);
+  await runPass(ws.cfg, state, checker);
+  await settle();
+  const r = await runPass(ws.cfg, state, checker);
+  assertEquals(listFiles(ws.root), [
+    "_Inbox/A.JPG",
+    "_Inbox/B.MP4",
+    "_Inbox/C.RAF",
+    "_Inbox/D.ARW",
+    "_Inbox/E.HEIC",
+  ]);
+  assertEquals(r.pending, 5);
+});
+
+Deno.test("途中: 大きさだけ確保され後ろがゼロのファイルは整理されない", async () => {
+  const ws = await quickWorkspace();
+  const checker = detectHandleChecker("on");
+  const state = new RunState();
+  const { inbox } = ws;
+  const jpg = await makeLargeJpeg(inbox, "A.JPG", DATE, 200_000);
+  const mp4 = await makeLargeMp4(inbox, "B.MP4", DATE, 200_000);
+  await preallocateTo(jpg, 90_000);
+  await preallocateTo(mp4, 90_000);
+  await runPass(ws.cfg, state, checker);
+  await settle();
+  const r = await runPass(ws.cfg, state, checker);
+  assertEquals(listFiles(ws.root), ["_Inbox/A.JPG", "_Inbox/B.MP4"]);
+  assertEquals(r.pending, 2);
+});
+
+Deno.test("途中: INTEGRITY_CHECK=off では従来どおり途中のファイルも整理される", async () => {
+  // 変更前の版の挙動でもある。上のテストが穴を突いていることの裏付けになる
+  const ws = await quickWorkspace({ integrityCheck: "off" });
+  const checker = detectHandleChecker("on");
+  const state = new RunState();
+  const { inbox } = ws;
+  await truncateTo(await makeLargeJpeg(inbox, "A.JPG", DATE, 200_000), 90_000);
+  await truncateTo(await makeLargeMp4(inbox, "B.MP4", DATE, 200_000), 90_000);
+  await truncateTo(await makeRaf(inbox, "C.RAF", DATE), 50_000);
+  await runPass(ws.cfg, state, checker);
+  await settle();
+  const r = await runPass(ws.cfg, state, checker);
+  assertEquals(r.totals.archived, 3);
+});
+
+Deno.test("途中: 正常な各形式は今までどおり整理される", async () => {
+  const ws = await quickWorkspace();
+  const checker = detectHandleChecker("on");
+  const state = new RunState();
+  const { inbox } = ws;
+  await makeJpeg(inbox, "A.JPG", DATE);
+  await makeRaf(inbox, "B.RAF", DATE);
+  await makeTiffRaw(inbox, "C.ARW", DATE);
+  await makeHeic(inbox, "D.HEIC", DATE);
+  await makeMp4(inbox, "E.MP4", DATE);
+  await makeMp4(inbox, "F.MP4", DATE, "moovEnd");
+  const mov = await makeMp4(inbox, "G.MOV", DATE);
+  const bytes = await Deno.readFile(mov);
+  bytes.set(ascii("qt  "), 8); // ftyp のブランドを QuickTime にする
+  await Deno.writeFile(mov, bytes);
+  await runPass(ws.cfg, state, checker);
+  await settle();
+  const r = await runPass(ws.cfg, state, checker);
+  assertEquals(r.pending, 0);
+  assertEquals(listFiles(ws.root), [
+    "Movie/2026/2026-12/20261226_190000_E.mp4",
+    "Movie/2026/2026-12/20261226_190000_F.mp4",
+    "Movie/2026/2026-12/20261226_190000_G.mov",
+    "Photo/2026/2026-12/20261226_100000_A.jpg",
+    "Photo/2026/2026-12/20261226_100000_B.raf",
+    "Photo/2026/2026-12/20261226_100000_C.arw",
+    "Photo/2026/2026-12/20261226_100000_D.heic",
+  ]);
+});
+
+Deno.test("途中: 残りが書かれると完全な内容で整理される", async () => {
+  const ws = await quickWorkspace();
+  const checker = detectHandleChecker("on");
+  const state = new RunState();
+  const jpg = await makeLargeJpeg(ws.inbox, "A.JPG", DATE, 200_000);
+  const mp4 = await makeLargeMp4(ws.inbox, "B.MP4", DATE, 200_000);
+  const fullJpg = await truncateTo(jpg, 90_000);
+  const fullMp4 = await preallocateTo(mp4, 90_000);
+  await runPass(ws.cfg, state, checker);
+  await settle();
+  assertEquals((await runPass(ws.cfg, state, checker)).pending, 2);
+
+  await Deno.writeFile(jpg, fullJpg.subarray(90_000), { append: true });
+  await Deno.writeFile(mp4, fullMp4);
+  await runPass(ws.cfg, state, checker);
+  await settle();
+  const done = await runPass(ws.cfg, state, checker);
+  assertEquals(done.totals.archived, 2);
+  const photo = "Photo/2026/2026-12/20261226_100000_A.jpg";
+  const movie = "Movie/2026/2026-12/20261226_190000_B.mp4";
+  assertEquals(listFiles(ws.root), [movie, photo]);
+  // 差分を出すと 20 万要素になるため、一致したかだけを見る
+  const same = (a: Uint8Array, b: Uint8Array) =>
+    a.length === b.length && a.every((v, i) => v === b[i]);
+  assert(same(await Deno.readFile(join(ws.root, photo)), fullJpg));
+  assert(same(await Deno.readFile(join(ws.root, movie)), fullMp4));
+});
+
+Deno.test("途中: 警告は 1 回だけで、待機ログに incomplete= が出る", async () => {
+  const ws = await quickWorkspace();
+  const checker = detectHandleChecker("on");
+  const state = new RunState();
+  const jpg = await makeLargeJpeg(ws.inbox, "A.JPG", DATE, 200_000);
+  const full = await truncateTo(jpg, 90_000);
+  const lines = await captureLog(async () => {
+    await runPass(ws.cfg, state, checker);
+    await settle();
+    await runPass(ws.cfg, state, checker);
+    await runPass(ws.cfg, state, checker);
+    // 少し書き足されて、また止まった
+    await Deno.writeFile(jpg, full.subarray(90_000, 95_000), { append: true });
+    await runPass(ws.cfg, state, checker);
+    await settle();
+    await runPass(ws.cfg, state, checker);
+  });
+  const warns = lines.filter((l) => l.includes("途中までのファイルを待機"));
+  assertEquals(warns.length, 1);
+  assertStringIncludes(warns[0], "WARN");
+  assertStringIncludes(warns[0], "A.JPG");
+  assert(
+    lines.some((l) =>
+      l.includes("転送完了を待機中") && l.includes("incomplete=1")
+    ),
+    "待機ログに incomplete= が無い",
+  );
+});
+
+Deno.test("途中: 期限を過ぎると _incomplete に退避し、同名があっても上書きしない", async () => {
+  const ws = await shellWorkspace({ incompleteTimeoutHours: 3 / 3600 });
+  const checker = detectHandleChecker("on");
+  const state = new RunState();
+  const dir = join(ws.unsorted, "_incomplete");
+  await makeGarbage(dir, "A.JPG", "既存");
+  const jpg = await makeLargeJpeg(ws.inbox, "A.JPG", DATE, 200_000);
+  await truncateTo(jpg, 90_000);
+  await runPass(ws.cfg, state, checker);
+  await sleep(1200);
+  const early = await runPass(ws.cfg, state, checker);
+  assertEquals(early.totals.incomplete, 0, "期限内は退避しない");
+  await sleep(2200);
+  const late = await runPass(ws.cfg, state, checker);
+  assertEquals(late.totals.incomplete, 1);
+  assertEquals(listFiles(ws.root), [
+    "_Unsorted/_incomplete/A.JPG",
+    "_Unsorted/_incomplete/A_1.JPG",
+  ]);
+  assertEquals(await Deno.readTextFile(join(dir, "A.JPG")), "既存");
+  assertEquals((await Deno.stat(join(dir, "A_1.JPG"))).size, 90_000);
+});
+
+Deno.test("途中: 末尾がゼロなだけのファイルは一定時間で整理される", async () => {
+  const ws = await shellWorkspace({ zeroTailSeconds: 3 });
+  const checker = detectHandleChecker("on");
+  const state = new RunState();
+  await makeJpeg(ws.inbox, "A.JPG", DATE, 200_000); // EOI の後ろがゼロの詰め物
+  await runPass(ws.cfg, state, checker);
+  await sleep(1200);
+  const early = await runPass(ws.cfg, state, checker);
+  assertEquals(early.pending, 1, "書き込みの途中かもしれないので待つ");
+  await sleep(2200);
+  const late = await runPass(ws.cfg, state, checker);
+  assertEquals(late.totals.archived, 1);
+});
+
+Deno.test("途中: ハンドル検知が使えない環境でも整理されない", async () => {
+  const ws = await makeWorkspace({ stableSeconds: 1 });
+  const state = new RunState();
+  const jpg = await makeLargeJpeg(ws.inbox, "A.JPG", DATE, 200_000);
+  await truncateTo(jpg, 90_000);
+  await runPass(ws.cfg, state); // handles なし
+  await sleep(1200);
+  const r = await runPass(ws.cfg, state);
+  assertEquals(r.pending, 1);
+  assertEquals(listFiles(ws.root), ["_Inbox/A.JPG"]);
+});
+
+Deno.test("途中: 一括移行モードでは即座に退避し、末尾がゼロなだけなら整理する", async () => {
+  const ws = await makeWorkspace(); // stableSeconds は 0
+  const jpg = await makeLargeJpeg(ws.inbox, "CUT.JPG", DATE, 200_000);
+  await truncateTo(jpg, 90_000);
+  await makeJpeg(ws.inbox, "PAD.JPG", DATE, 200_000);
+  const r = await pass(ws.cfg);
+  assertEquals(r.totals.incomplete, 1);
+  assertEquals(listFiles(ws.root), [
+    "Photo/2026/2026-12/20261226_100000_PAD.jpg",
+    "_Unsorted/_incomplete/CUT.JPG",
+  ]);
+});
+
+Deno.test("途中: ドット始まりの一時名で書いたファイルは改名の後に整理される", async () => {
+  const ws = await quickWorkspace();
+  const checker = detectHandleChecker("on");
+  const state = new RunState();
+  const jpg = await makeLargeJpeg(ws.inbox, "A.JPG", DATE, 200_000);
+  const tmp = join(ws.inbox, ".A.JPG.tmp");
+  await Deno.rename(jpg, tmp);
+  const full = await truncateTo(tmp, 90_000);
+  await runPass(ws.cfg, state, checker);
+  await settle();
+  assertEquals((await runPass(ws.cfg, state, checker)).pending, 0);
+  await Deno.writeFile(tmp, full);
+  await Deno.rename(tmp, jpg);
+  await runPass(ws.cfg, state, checker);
+  await settle();
+  const r = await runPass(ws.cfg, state, checker);
+  assertEquals(r.totals.archived, 1);
+  assertEquals(listFiles(ws.inbox), []);
+});
+
+Deno.test("設定: INTEGRITY_CHECK と INCOMPLETE_TIMEOUT_HOURS の既定値と検証", () => {
+  const keys = ["INTEGRITY_CHECK", "INCOMPLETE_TIMEOUT_HOURS"];
+  const saved = new Map(keys.map((k) => [k, Deno.env.get(k)]));
+  try {
+    for (const k of keys) Deno.env.delete(k);
+    assertEquals(loadConfig().integrityCheck, "on");
+    assertEquals(loadConfig().incompleteTimeoutHours, 24);
+    assertEquals(loadConfig().zeroTailSeconds, 600);
+    Deno.env.set("INTEGRITY_CHECK", "off");
+    assertEquals(loadConfig().integrityCheck, "off");
+    // 書き間違いで黙って無効にならないこと
+    Deno.env.set("INTEGRITY_CHECK", "true");
+    assertThrows(() => loadConfig(), Error, "INTEGRITY_CHECK");
+    Deno.env.delete("INTEGRITY_CHECK");
+    for (const bad of ["0", "-1", "abc"]) {
+      Deno.env.set("INCOMPLETE_TIMEOUT_HOURS", bad);
+      assertThrows(() => loadConfig(), Error, "INCOMPLETE_TIMEOUT_HOURS");
+    }
+  } finally {
+    for (const [k, v] of saved) {
+      if (v === undefined) Deno.env.delete(k);
+      else Deno.env.set(k, v);
+    }
+  }
+});
+
+/** 中身を一時ファイルに書いて構造を調べる。 */
+async function inspect(...parts: Uint8Array[]) {
+  const path = await Deno.makeTempFile();
+  try {
+    const bytes = concat(...parts);
+    await Deno.writeFile(path, bytes);
+    return (await inspectIntegrity(path, bytes.length)).state;
+  } finally {
+    await Deno.remove(path);
+  }
+}
+
+const SOI = new Uint8Array([0xff, 0xd8]);
+const EOI = new Uint8Array([0xff, 0xd9]);
+const SOS = new Uint8Array([0xff, 0xda, 0, 2]);
+/** サムネイル (それ自身の EOI を持つ) を埋め込んだ APP1。 */
+const APP1 = concat(
+  new Uint8Array([0xff, 0xe1]),
+  u16(2 + 104),
+  SOI,
+  filler(100),
+  EOI,
+);
+const zeros = (n: number) => new Uint8Array(n);
+
+Deno.test("途中判定: JPEG は本体の EOI だけを終わりとみなす", async () => {
+  const jpeg = concat(SOI, APP1, SOS, filler(1000), EOI);
+  assertEquals(await inspect(jpeg), "complete");
+  assertEquals(await inspect(jpeg, filler(200_000)), "complete", "後続データ");
+  assertEquals(await inspect(jpeg, filler(3_000_000)), "complete");
+  assertEquals(await inspect(jpeg, zeros(200_000)), "zero_tail");
+
+  assertEquals(await inspect(SOI, APP1, SOS, filler(1000)), "incomplete");
+  assertEquals(await inspect(SOI, APP1), "incomplete", "サムネイルの EOI だけ");
+  assertEquals(await inspect(SOI, APP1.subarray(0, 60)), "incomplete");
+  assertEquals(await inspect(jpeg.subarray(0, -1)), "incomplete", "EOI の途中");
+  assertEquals(await inspect(SOI, APP1, zeros(200_000)), "incomplete");
+  assertEquals(await inspect(SOI, APP1, zeros(500)), "incomplete");
+  // ヘッダの長さの欄が 1 ずれていても、次のマーカーを探し直して終わりまで見る
+  const comment = concat(new Uint8Array([0xff, 0xfe, 0, 52]), filler(50));
+  const shifted = concat(
+    SOI,
+    APP1.subarray(0, -1),
+    comment,
+    SOS,
+    filler(1000),
+  );
+  assertEquals(await inspect(shifted, EOI), "complete");
+  assertEquals(await inspect(shifted, EOI, zeros(200_000)), "zero_tail");
+  assertEquals(await inspect(shifted), "incomplete");
+  // 読み込みの境目 (1MB) をまたぐ EOI
+  const straddle = 1024 * 1024 - 1;
+  assertEquals(
+    await inspect(SOI, SOS, filler(straddle), EOI, filler(500_000)),
+    "complete",
+  );
+});
+
+Deno.test("途中判定: ISO BMFF の箱を終わりまでたどる", async () => {
+  const ftyp = box("ftyp", ascii("isom"), u32(0));
+  const heic = box("ftyp", ascii("heic"), u32(0));
+  const moov = box("moov", filler(100));
+  const mdat = box("mdat", filler(1000));
+  const toEnd = concat(u32(0), ascii("mdat"), filler(1000));
+  const wide = concat(u32(1), ascii("mdat"), u32(0, 1016), filler(1000));
+
+  assertEquals(await inspect(ftyp, moov, mdat), "complete");
+  assertEquals(await inspect(ftyp, mdat, moov), "complete");
+  assertEquals(await inspect(mdat, moov), "complete", "ftyp の無い古い MOV");
+  assertEquals(await inspect(ftyp, moov, toEnd), "complete", "大きさ 0 の箱");
+  assertEquals(await inspect(ftyp, wide, moov), "complete", "64bit の箱");
+  assertEquals(await inspect(heic, box("meta", filler(50)), mdat), "complete");
+  assertEquals(await inspect(ftyp, moov, mdat, filler(300)), "complete");
+  assertEquals(await inspect(ftyp, moov, mdat, zeros(300)), "complete");
+  assertEquals(
+    await inspect(ftyp, moov, mdat, box("free", zeros(200_000))),
+    "zero_tail",
+    "詰め物で終わる動画は、待った後に整理される",
+  );
+
+  assertEquals(await inspect(ftyp, moov, mdat.subarray(0, 500)), "incomplete");
+  assertEquals(await inspect(ftyp, wide.subarray(0, 500)), "incomplete");
+  assertEquals(await inspect(ftyp, wide.subarray(0, 12)), "incomplete");
+  assertEquals(await inspect(ftyp, mdat), "incomplete", "moov が無い動画");
+  assertEquals(await inspect(ftyp, toEnd), "incomplete", "moov が無い動画");
+  assertEquals(await inspect(ftyp, mdat, zeros(200_000)), "incomplete");
+  assertEquals(await inspect(ftyp, moov, zeros(200_000)), "incomplete");
+  assertEquals(await inspect(heic, mdat.subarray(0, 500)), "incomplete");
+});
+
+Deno.test("途中判定: RAW は IFD とヘッダが指す範囲を確かめる", async () => {
+  const tiff = tiffBytes(DATE, filler(1000));
+  assertEquals(await inspect(tiff), "complete");
+  assertEquals(await inspect(tiff.subarray(0, -1)), "incomplete");
+  assertEquals(await inspect(tiff.subarray(0, 40)), "incomplete", "IFD の途中");
+  assertEquals(await inspect(tiff.subarray(0, 8)), "incomplete");
+
+  // 次の IFD への位置にごみが入っていても止めない
+  const junk = tiff.slice();
+  new DataView(junk.buffer).setUint32(70, 0x7fffffff, true);
+  assertEquals(await inspect(junk), "complete");
+
+  // CR2 のように、次の IFD が撮像データを指す。ビッグエンディアンでも読める
+  const chained = concat(
+    ascii("MM"),
+    u16(42),
+    u32(8),
+    u16(1),
+    concat(u16(0x100, 4), u32(1, 16)),
+    u32(26),
+    u16(2),
+    concat(u16(0x111, 4), u32(1, 56)),
+    concat(u16(0x117, 4), u32(1, 500)),
+    u32(0),
+    filler(500),
+  );
+  assertEquals(await inspect(chained), "complete");
+  assertEquals(await inspect(chained.subarray(0, 300)), "incomplete");
+});
+
+Deno.test("途中判定: 知らない形式や壊れたヘッダでは止めない", async () => {
+  assertEquals(await inspect(ascii("これは画像ではありません")), "complete");
+  assertEquals(await inspect(ascii("The free text file")), "complete");
+  assertEquals(await inspect(new Uint8Array(0)), "complete");
+  assertEquals(await inspect(SOI), "complete");
+  assertEquals(await inspect(SOI, new Uint8Array([0xff]), EOI), "complete");
+  assertEquals(await inspect(SOI, APP1, filler(500)), "complete");
+  assertEquals(
+    await inspect(box("ftyp", ascii("zzzz")), filler(500)),
+    "complete",
+  );
+  assertEquals(
+    (await inspectIntegrity("/nonexistent", 100)).state,
+    "complete",
+    "読めないファイルは整理の経路でエラーにする",
+  );
+});
+
+Deno.test("途中判定: 数 GB のファイルでも読む量は小さい", async () => {
+  const path = await Deno.makeTempFile();
+  const GB = 1024 ** 3;
+  try {
+    // 穴あきファイルなので、実際のディスクは消費しない
+    const write = async (size: number, head: Uint8Array, tail: Uint8Array) => {
+      const f = await Deno.open(path, { write: true, truncate: true });
+      await f.write(head);
+      await f.truncate(size);
+      await f.seek(size - tail.length, Deno.SeekMode.Start);
+      await f.write(tail);
+      f.close();
+      return await inspectIntegrity(path, size);
+    };
+    const ftyp = box("ftyp", ascii("isom"), u32(0));
+    const moov = box("moov", filler(100_000));
+    const mdatSize = 5 * GB - ftyp.length - moov.length;
+    const mdat = concat(
+      u32(1),
+      ascii("mdat"),
+      u32(Math.floor(mdatSize / 2 ** 32), mdatSize % 2 ** 32),
+    );
+    const movie = await write(5 * GB, concat(ftyp, mdat), moov);
+    assertEquals(movie.state, "complete");
+    assert(movie.bytesRead < 200_000, `読んだ量: ${movie.bytesRead}`);
+
+    // 大きな動画が後ろに付いた JPEG
+    const jpeg = concat(SOI, APP1, SOS, filler(1000), EOI);
+    const photo = await write(3 * GB, jpeg, filler(100_000));
+    assertEquals(photo.state, "complete");
+    assert(photo.bytesRead < 2_000_000, `読んだ量: ${photo.bytesRead}`);
+  } finally {
+    await Deno.remove(path);
+  }
+});
+
+Deno.test("途中判定: 結果は覚えておき、ctime が変われば調べ直す", async () => {
+  const tracker = new StabilityTracker();
+  tracker.check("/x/a.jpg", 100, 1, 60);
+  let probes = 0;
+  const probe = (state: "complete" | "incomplete") => () => {
+    probes++;
+    return Promise.resolve({ state, reason: "", bytesRead: 0 });
+  };
+  const first = await tracker.integrity("/x/a.jpg", 10, probe("incomplete"));
+  const cached = await tracker.integrity("/x/a.jpg", 10, probe("complete"));
+  assertEquals([first.state, cached.state], ["incomplete", "incomplete"]);
+  assertEquals(probes, 1, "変化が無ければ読み直さない");
+  // 続きを書いた後に mtime を付け直され、サイズも mtime も同じに見える場合
+  const again = await tracker.integrity("/x/a.jpg", 20, probe("complete"));
+  assertEquals(again.state, "complete");
 });

@@ -97,6 +97,8 @@ services:
       STABLE_SECONDS: "60"
       HANDLE_CHECK: auto
       UNWRITTEN_TIMEOUT_HOURS: "24"
+      INTEGRITY_CHECK: "on"
+      INCOMPLETE_TIMEOUT_HOURS: "24"
       BATCH_SIZE: "200"
       DUPLICATE_POLICY: quarantine
       DIR_MODE: "777"

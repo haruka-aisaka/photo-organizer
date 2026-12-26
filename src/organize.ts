@@ -10,6 +10,7 @@ export type Outcome =
   | "conflict" /** 移動先に同名だが内容が異なるファイルがあった */
   | "no_date" /** 撮影日時を読み取れなかった */
   | "empty" /** 中身が未転送のまま (ガワ) 取り残された */
+  | "incomplete" /** 途中までしか届かないまま取り残された */
   | "error"; /** 移動処理そのものが失敗した */
 
 export interface Action {
@@ -340,6 +341,20 @@ export async function quarantineUnwritten(
   src: string,
 ): Promise<Action> {
   return await quarantine(cfg, src, "_empty", "empty", "中身が未転送のまま");
+}
+
+/**
+ * 途中までしか届いていないファイルを `_Unsorted/_incomplete` へ退避する。
+ *
+ * 途中まででも見られる写真や動画かもしれないので、確認せずに消してよい
+ * `_empty` とは分ける。
+ */
+export async function quarantineIncomplete(
+  cfg: Config,
+  src: string,
+  reason: string,
+): Promise<Action> {
+  return await quarantine(cfg, src, "_incomplete", "incomplete", reason);
 }
 
 /**

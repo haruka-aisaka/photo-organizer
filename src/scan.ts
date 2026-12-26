@@ -1,6 +1,7 @@
 import { join } from "@std/path";
 import type { Config } from "./config.ts";
 import { fileKey, type HandleChecker } from "./handles.ts";
+import { inspectIntegrity, type IntegrityResult } from "./integrity.ts";
 import { log } from "./log.ts";
 import { readFull } from "./organize.ts";
 
@@ -43,6 +44,10 @@ interface Seen {
    * 中身が書き込まれれば自然に判定し直しになる。
    */
   unwritten?: boolean;
+  /** 終わりまで届いているかの判定結果と、そのときの ctime。 */
+  integrity?: { result: IntegrityResult; ctimeMs: number | null };
+  /** 途中までのファイルとして警告済みか。書き足されても引き継ぐ。 */
+  warnedIncomplete?: boolean;
 }
 
 /**
@@ -86,6 +91,7 @@ export class StabilityTracker {
         observations: 1,
         // サイズが変わっても「開いていた」事実は引き継ぐ
         lastOpenAt: isOpen ? now : prev?.lastOpenAt,
+        warnedIncomplete: prev?.warnedIncomplete,
       });
       // 移行作業のように書き込みが起きない前提なら即座に処理してよい
       return stableSeconds === 0;
@@ -122,6 +128,35 @@ export class StabilityTracker {
     return result;
   }
 
+  /**
+   * 終わりまで届いているかを返す。`unwritten` と同じく、状態が変わるまで覚えておく。
+   *
+   * ctime も見るのは、大きさを先に確保するツールが続きを書いた後、
+   * mtime をコピー元の値に付け直すと、サイズも mtime も変わらないため。
+   * 見落とすと、届き終わった写真を途中のまま退避してしまう。
+   */
+  async integrity(
+    path: string,
+    ctimeMs: number | null,
+    probe: () => Promise<IntegrityResult>,
+  ): Promise<IntegrityResult> {
+    const seen = this.#seen.get(path);
+    if (seen?.integrity && seen.integrity.ctimeMs === ctimeMs) {
+      return seen.integrity.result;
+    }
+    const result = await probe();
+    if (seen) seen.integrity = { result, ctimeMs };
+    return result;
+  }
+
+  /** このファイルについて初めて警告するなら true。 */
+  shouldWarnIncomplete(path: string): boolean {
+    const seen = this.#seen.get(path);
+    if (!seen || seen.warnedIncomplete) return false;
+    seen.warnedIncomplete = true;
+    return true;
+  }
+
   /** 今のサイズ・mtime を最初に観測してからの経過時間 (ミリ秒)。 */
   observedMs(path: string): number {
     const seen = this.#seen.get(path);
@@ -150,6 +185,13 @@ export interface ScanResult {
    * 転送の中断で取り残されたとみなし、exiftool を通さず `_empty` へ退避する。
    */
   abandoned: string[];
+  /** pending のうち、途中までしか届いていないファイルの数。 */
+  pendingIncomplete: number;
+  /**
+   * 途中までのまま `INCOMPLETE_TIMEOUT_HOURS` を過ぎたファイル。
+   * 日時は読めてしまうため、exiftool を通さず `_incomplete` へ退避する。
+   */
+  incomplete: { path: string; reason: string }[];
   /** 走査中に無視した名前の数。 */
   ignored: number;
 }
@@ -203,7 +245,16 @@ export function isUnwrittenAbandoned(
   timeoutHours: number,
   nowMs = Date.now(),
 ): boolean {
-  const timeoutMs = timeoutHours * 3_600_000;
+  return isUnchangedFor(ctimeMs, observedMs, timeoutHours * 3_600_000, nowMs);
+}
+
+/** 最後に変化してから `timeoutMs` 以上経ったか。起点の考え方は上記のとおり。 */
+function isUnchangedFor(
+  ctimeMs: number | null,
+  observedMs: number,
+  timeoutMs: number,
+  nowMs = Date.now(),
+): boolean {
   if (
     ctimeMs !== null && ctimeMs > 0 && ctimeMs <= nowMs + FUTURE_TOLERANCE_MS
   ) {
@@ -331,6 +382,45 @@ export async function scanInbox(
   let pending = 0;
   let pendingOpen = 0;
   let pendingUnwritten = 0;
+  const incomplete: ScanResult["incomplete"] = [];
+  let pendingIncomplete = 0;
+
+  /** ガワではない安定したファイルを、終わりまで届いているかで振り分ける。 */
+  const classify = async (c: Candidate): Promise<void> => {
+    if (cfg.integrityCheck === "off") {
+      ready.push(c.path);
+      return;
+    }
+    const { state, reason } = await tracker.integrity(
+      c.path,
+      c.ctimeMs,
+      () => inspectIntegrity(c.path, c.size),
+    );
+    const zeroTail = state === "zero_tail";
+    const timeoutMs = zeroTail
+      ? cfg.zeroTailSeconds * 1000
+      : cfg.incompleteTimeoutHours * 3_600_000;
+    if (state !== "complete") {
+      // 一括移行モードは書き込みが起きない前提なので待たない
+      const expired = immediate ||
+        isUnchangedFor(c.ctimeMs, tracker.observedMs(c.path), timeoutMs);
+      if (!expired) {
+        pending++;
+        pendingIncomplete++;
+        if (tracker.shouldWarnIncomplete(c.path)) {
+          log.warn("途中までのファイルを待機", { path: c.path, reason });
+        }
+        return;
+      }
+      if (!zeroTail) {
+        incomplete.push({ path: c.path, reason });
+        return;
+      }
+      // 末尾がゼロなだけなら、詰め物を持つ正常なファイルとみなして整理する
+    }
+    ready.push(c.path);
+  };
+
   for (const c of candidates) {
     const isOpen = openSet?.has(c.key);
     if (isOpen) pendingOpen++;
@@ -365,7 +455,7 @@ export async function scanInbox(
       () => isUnwrittenContent(c.path, c.size),
     );
     if (!unwritten) {
-      ready.push(c.path);
+      await classify(c);
       continue;
     }
     // 一括移行モードは書き込みが起きない前提なので、ガワは本当に空のファイル
@@ -391,6 +481,8 @@ export async function scanInbox(
     pendingOpen,
     pendingUnwritten,
     abandoned,
+    pendingIncomplete,
+    incomplete,
     ignored,
   };
 }

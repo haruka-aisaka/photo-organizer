@@ -50,6 +50,14 @@ services:
       # ガワは中身が届くまで待つ。この時間変化しなければ _Unsorted/_empty へ退避。
       UNWRITTEN_TIMEOUT_HOURS: "24"
 
+      # 終わりまで届いているかを、写真・動画の構造で確かめるか (on / off)。
+      # 引用符を外すと YAML が真偽値として読み、起動時に拒否される。
+      INTEGRITY_CHECK: "on"
+
+      # 途中までしか届いていないファイルを待つ上限 (時間)。
+      # この時間変化しなければ _Unsorted/_incomplete へ退避する (削除はしない)。
+      INCOMPLETE_TIMEOUT_HOURS: "24"
+
       # exiftool 1 回の呼び出しで読むファイル数。
       BATCH_SIZE: "200"
 

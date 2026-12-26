@@ -4,6 +4,7 @@ import type { HandleChecker } from "./handles.ts";
 import {
   ensureDirWithMode,
   organizeOne,
+  quarantineIncomplete,
   quarantineUnwritten,
 } from "./organize.ts";
 import type { Action, Outcome } from "./organize.ts";
@@ -19,6 +20,7 @@ export const zeroTotals = (): Totals => ({
   conflict: 0,
   no_date: 0,
   empty: 0,
+  incomplete: 0,
   error: 0,
 });
 
@@ -27,14 +29,15 @@ export const zeroTotals = (): Totals => ({
  *
  * 件数にはガワの数も含める。待機件数が同じでも、ガワに中身が届き始めたか
  * (unwritten が減ったか) は転送が進んでいるかの手がかりになるため。
+ * 途中までのファイルの数も同じ理由で含める。
  * 開いているファイルの数は転送中に絶えず増減するので含めない (連呼になる)。
  */
 let lastPendingKey = "";
 let lastPendingLoggedAt = 0;
 
-function shouldLogPending(pending: number, unwritten: number): boolean {
+function shouldLogPending(...counts: number[]): boolean {
   const now = Date.now();
-  const key = `${pending}:${unwritten}`;
+  const key = counts.join(":");
   if (key !== lastPendingKey || now - lastPendingLoggedAt >= 30_000) {
     lastPendingKey = key;
     lastPendingLoggedAt = now;
@@ -104,12 +107,26 @@ export async function runPass(
   shouldStop: () => boolean = () => false,
 ): Promise<PassResult> {
   const scanned = await scanInbox(cfg, state.tracker, handles);
-  const { pending, pendingOpen, pendingUnwritten, ignored } = scanned;
-  const stuck = [...scanned.ready, ...scanned.abandoned].filter((p) =>
-    state.stuckSources.has(p)
-  );
+  const { pending, pendingOpen, pendingUnwritten, pendingIncomplete, ignored } =
+    scanned;
+  const stuck = [
+    ...scanned.ready,
+    ...scanned.abandoned,
+    ...scanned.incomplete.map((f) => f.path),
+  ].filter((p) => state.stuckSources.has(p));
   const ready = scanned.ready.filter((p) => !state.stuckSources.has(p));
-  const abandoned = scanned.abandoned.filter((p) => !state.stuckSources.has(p));
+  // 取り残されたファイル。exiftool に通さず退避する。途中までのファイルは
+  // 日時が読めるため、通すと正しい写真として整理されてしまう
+  const leftovers = [
+    ...scanned.abandoned.map((path) => ({
+      path,
+      quarantine: () => quarantineUnwritten(cfg, path),
+    })),
+    ...scanned.incomplete.map(({ path, reason }) => ({
+      path,
+      quarantine: () => quarantineIncomplete(cfg, path, reason),
+    })),
+  ].filter((f) => !state.stuckSources.has(f.path));
   if (stuck.length > 0) {
     log.error("原本を削除できなかったファイルを処理対象から外している", {
       count: stuck.length,
@@ -131,16 +148,20 @@ export async function runPass(
     if (removed > 0) log.info("空フォルダを削除", { count: removed });
   };
 
-  if (ready.length === 0 && abandoned.length === 0) {
+  if (ready.length === 0 && leftovers.length === 0) {
     // 大量投入中は inotify が高頻度で発火するため、同じ内容を連呼しない
-    if (pending > 0 && shouldLogPending(pending, pendingUnwritten)) {
+    if (
+      pending > 0 &&
+      shouldLogPending(pending, pendingUnwritten, pendingIncomplete)
+    ) {
       // open はクライアントが開いたままのファイル数、unwritten は中身が
-      // 未転送のファイル (ガワ) の数。転送が終わらない場合に理由を
-      // 切り分けられるよう出しておく
+      // 未転送のファイル (ガワ) の数、incomplete は途中までのファイルの数。
+      // 転送が終わらない場合に理由を切り分けられるよう出しておく
       log.info("転送完了を待機中", {
         pending,
         open: pendingOpen,
         unwritten: pendingUnwritten,
+        incomplete: pendingIncomplete,
         ignored,
       });
     }
@@ -149,7 +170,7 @@ export async function runPass(
   }
 
   log.info("整理を開始", {
-    files: ready.length + abandoned.length,
+    files: ready.length + leftovers.length,
     pending,
     ignored,
     dryRun: cfg.dryRun,
@@ -192,13 +213,12 @@ export async function runPass(
     }
   };
 
-  // 取り残されたガワは中身が無いので exiftool に通さず退避する
-  for (const path of abandoned) {
+  for (const { path, quarantine } of leftovers) {
     if (shouldStop()) {
       log.info("停止要求により整理を中断", { processed: actions.length });
       return { totals, pending, actions };
     }
-    record(await attempt(path, () => quarantineUnwritten(cfg, path)));
+    record(await attempt(path, quarantine));
   }
 
   // dry-run では実際に移動しないため、この巡回で割り当てた移動先を記録して

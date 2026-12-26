@@ -47,6 +47,8 @@ async function main(): Promise<void> {
     closeStableSeconds: cfg.closeStableSeconds,
     handleCheck: cfg.handleCheck,
     unwrittenTimeoutHours: cfg.unwrittenTimeoutHours,
+    integrityCheck: cfg.integrityCheck,
+    incompleteTimeoutHours: cfg.incompleteTimeoutHours,
     batchSize: cfg.batchSize,
     duplicatePolicy: cfg.duplicatePolicy,
     dryRun: cfg.dryRun,

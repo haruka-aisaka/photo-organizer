@@ -30,6 +30,9 @@ export async function makeWorkspace(
     closeStableSeconds: 30,
     handleCheck: "auto",
     unwrittenTimeoutHours: 24,
+    integrityCheck: "on",
+    incompleteTimeoutHours: 24,
+    zeroTailSeconds: 600,
     batchSize: 200,
     duplicatePolicy: "quarantine",
     dryRun: false,
@@ -184,6 +187,218 @@ export async function makeShell(
 export async function fillShell(shell: string, content: string): Promise<void> {
   const bytes = await Deno.readFile(content);
   await Deno.writeFile(shell, bytes);
+}
+
+// ------------------------------------ 途中までのファイルを作るための部品
+
+export const ascii = (s: string) => new TextEncoder().encode(s);
+
+export function concat(...parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+
+/** ビッグエンディアンの整数列。 */
+export const u32 = (...values: number[]) =>
+  concat(...values.map((v) => {
+    const b = new Uint8Array(4);
+    new DataView(b.buffer).setUint32(0, v);
+    return b;
+  }));
+export const u16 = (...values: number[]) =>
+  concat(...values.map((v) => new Uint8Array([v >> 8, v & 0xff])));
+
+/** ISO BMFF の箱。 */
+export const box = (type: string, ...payload: Uint8Array[]) => {
+  const body = concat(...payload);
+  return concat(u32(8 + body.length), ascii(type), body);
+};
+
+/** ゼロでも 0xFF でもない値で埋めた、画像データの代わり。 */
+export const filler = (n: number) => new Uint8Array(n).fill(0x55);
+
+/** 画像データを `scanBytes` だけ増やした、妥当な終わりを持つ JPEG を作る。 */
+export async function makeLargeJpeg(
+  dir: string,
+  name: string,
+  date: string,
+  scanBytes: number,
+): Promise<string> {
+  const path = await makeJpeg(dir, name, date);
+  const bytes = await Deno.readFile(path);
+  const eoi = bytes.length - 2;
+  if (bytes[eoi] !== 0xff || bytes[eoi + 1] !== 0xd9) {
+    throw new Error("フィクスチャの JPEG が EOI で終わっていない");
+  }
+  await Deno.writeFile(
+    path,
+    concat(bytes.subarray(0, eoi), filler(scanBytes), bytes.subarray(eoi)),
+  );
+  return path;
+}
+
+/** 末尾の mdat を `extra` だけ増やした MP4 を作る (moov は先頭側)。 */
+export async function makeLargeMp4(
+  dir: string,
+  name: string,
+  utcDate: string,
+  extra: number,
+): Promise<string> {
+  const path = await makeMp4(dir, name, utcDate);
+  const bytes = await Deno.readFile(path);
+  const view = new DataView(bytes.buffer);
+  let at = 0;
+  let last = 0;
+  while (at < bytes.length) {
+    last = at;
+    at += view.getUint32(at);
+  }
+  const type = new TextDecoder().decode(bytes.subarray(last + 4, last + 8));
+  if (type !== "mdat") throw new Error(`末尾の箱が mdat ではない: ${type}`);
+  view.setUint32(last, view.getUint32(last) + extra);
+  await Deno.writeFile(path, concat(bytes, filler(extra)));
+  return path;
+}
+
+/** 撮影日時と 1 本のストリップを持つ TIFF (ARW / DNG などの骨格)。 */
+export function tiffBytes(
+  date: string,
+  strip: Uint8Array,
+): Uint8Array<ArrayBuffer> {
+  const EXIF_IFD = 74;
+  const DATE = 92;
+  const STRIP = 112;
+  const head = new Uint8Array(STRIP);
+  const v = new DataView(head.buffer);
+  const entry = (
+    at: number,
+    tag: number,
+    type: number,
+    n: number,
+    x: number,
+  ) => {
+    v.setUint16(at, tag, true);
+    v.setUint16(at + 2, type, true);
+    v.setUint32(at + 4, n, true);
+    v.setUint32(at + 8, x, true);
+  };
+  head.set(ascii("II*\0"));
+  v.setUint32(4, 8, true);
+  v.setUint16(8, 5, true);
+  entry(10, 0x100, 4, 1, 16);
+  entry(22, 0x101, 4, 1, 16);
+  entry(34, 0x111, 4, 1, STRIP);
+  entry(46, 0x117, 4, 1, strip.length);
+  entry(58, 0x8769, 4, 1, EXIF_IFD);
+  v.setUint16(EXIF_IFD, 1, true);
+  entry(EXIF_IFD + 2, 0x9003, 2, 20, DATE);
+  head.set(ascii(date), DATE);
+  return concat(head, strip);
+}
+
+export async function makeTiffRaw(
+  dir: string,
+  name: string,
+  date: string,
+  stripBytes = 100_000,
+): Promise<string> {
+  await Deno.mkdir(dir, { recursive: true });
+  const path = join(dir, name);
+  await Deno.writeFile(path, tiffBytes(date, filler(stripBytes)));
+  return path;
+}
+
+/** 日時を持つ JPEG プレビューと、末尾に CFA (撮像データ) を持つ RAF。 */
+export async function makeRaf(
+  dir: string,
+  name: string,
+  date: string,
+  cfaBytes = 100_000,
+): Promise<string> {
+  const path = await makeJpeg(dir, name, date);
+  const jpeg = await Deno.readFile(path);
+  const JPEG = 148;
+  const meta = u32(0); // 項目が 0 個のメタデータ
+  const metaAt = JPEG + jpeg.length;
+  const cfaAt = metaAt + meta.length;
+  const head = new Uint8Array(JPEG);
+  head.set(ascii("FUJIFILMCCD-RAW 0201FF129502X100"));
+  head.set(
+    u32(JPEG, jpeg.length, metaAt, meta.length, cfaAt, cfaBytes),
+    84,
+  );
+  await Deno.writeFile(path, concat(head, jpeg, meta, filler(cfaBytes)));
+  return path;
+}
+
+/** Exif 項目を持つ最小の HEIC。画像データは mdat の後ろ側に置く。 */
+export async function makeHeic(
+  dir: string,
+  name: string,
+  date: string,
+  imageBytes = 1000,
+): Promise<string> {
+  await Deno.mkdir(dir, { recursive: true });
+  const NUL = new Uint8Array(1);
+  const exif = concat(
+    u32(6),
+    ascii("Exif\0\0"),
+    tiffBytes(date, new Uint8Array(0)),
+  );
+  const ftyp = box("ftyp", ascii("heic"), u32(0), ascii("mif1heic"));
+  const infe = (id: number, type: string) =>
+    box("infe", u32(0x02000000), u16(id, 0), ascii(type), NUL);
+  const meta = (dataAt: number) =>
+    box(
+      "meta",
+      u32(0),
+      box("hdlr", u32(0, 0), ascii("pict"), u32(0, 0, 0), NUL),
+      box("pitm", u32(0), u16(1)),
+      box("iinf", u32(0), u16(2), infe(1, "hvc1"), infe(2, "Exif")),
+      box("iref", u32(0), box("cdsc", u16(2, 1, 1))),
+      box(
+        "iloc",
+        u32(0),
+        new Uint8Array([0x44, 0x00]),
+        u16(2),
+        u16(1, 0, 1),
+        u32(dataAt + exif.length, imageBytes),
+        u16(2, 0, 1),
+        u32(dataAt, exif.length),
+      ),
+    );
+  const dataAt = ftyp.length + meta(0).length + 8;
+  const path = join(dir, name);
+  await Deno.writeFile(
+    path,
+    concat(ftyp, meta(dataAt), box("mdat", exif, filler(imageBytes))),
+  );
+  return path;
+}
+
+/** 先頭 `keep` バイトだけ届いた状態にする。戻り値は完全な中身。 */
+export async function truncateTo(
+  path: string,
+  keep: number,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const full = await Deno.readFile(path);
+  await Deno.writeFile(path, full.subarray(0, keep));
+  return full;
+}
+
+/** 大きさだけ先に確保し、先頭 `keep` バイトまで書いた状態にする。 */
+export async function preallocateTo(
+  path: string,
+  keep: number,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const full = await Deno.readFile(path);
+  await Deno.writeFile(path, full.slice().fill(0, keep));
+  return full;
 }
 
 /** 実行中の console.log の出力を集める。 */
