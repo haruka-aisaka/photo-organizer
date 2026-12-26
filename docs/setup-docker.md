@@ -27,7 +27,7 @@ docker run -d \
   -v /path/to/your/photos:/data \
   -e TZ=Asia/Tokyo \
   --memory 256m \
-  ghcr.io/haruka-aisaka/photo-organizer:0.5.0
+  ghcr.io/haruka-aisaka/photo-organizer:0.6.0
 ```
 
 `--pid=host` と `--cap-add SYS_PTRACE` はオープンハンドル検知
